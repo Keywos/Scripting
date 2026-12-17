@@ -1,0 +1,51 @@
+{
+  "remoteDefinitionId" : null,
+  "contributors" : [
+
+  ],
+  "name" : "Power-X",
+  "entry" : "index.tsx",
+  "description" : null,
+  "localizedDescriptions" : {
+    "ru" : "",
+    "en" : "",
+    "zh" : "",
+    "it" : "",
+    "fr" : "",
+    "de" : "",
+    "ja" : "",
+    "pt" : "",
+    "es" : ""
+  },
+  "permissions" : [
+    "cRuntime",
+    "objcRuntime",
+    "shellExecution",
+    "typeScriptExecution",
+    "pythonExecution",
+    "scriptingAgentRun",
+    "fileSystem",
+    "cloudSharedData"
+  ],
+  "runInApp" : false,
+  "localizedNames" : {
+    "fr" : "",
+    "zh" : "",
+    "ja" : "",
+    "pt" : "",
+    "es" : "",
+    "it" : "",
+    "de" : "",
+    "en" : "",
+    "ru" : ""
+  },
+  "version" : "1.0.0",
+  "color" : "rgba(0, 0, 0, 1.00)",
+  "remoteResource" : null,
+  "icon" : "cpu.fill",
+  "intentInputTypes" : [
+
+  ],
+  "iconImage" : null,
+  "author" : null
+}

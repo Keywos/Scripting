@@ -13,7 +13,8 @@ type NetworkStats = { uploadBytes: number; downloadBytes: number; uploadBps: num
 type SensorReadResult = { sensors: Sensor[]; error?: string; elapsedMs?: number; cpuUsage?: number; cpuUsageError?: string; network?: NetworkStats }
 type MetricKey = "chargePower" | "batteryPower" | "batteryCurrent" | "cpuMax" | "cpuUsage" | "networkRateTotal"
 type PipValueKey = "usbCurrent" | "usbVoltage" | "usbPower" | "wirelessPower" | "batteryCurrentLive" | "batteryVoltage" | "batteryPowerLive" | "batteryMax" | "cpuMaxLive" | "cpuUsageLive" | "nandMax" | "chargerIc" | "peakChargePower" | "peakBatteryPower" | "peakBatteryCurrent" | "peakCpuMax" | "networkUploadTotal" | "networkDownloadTotal" | "networkUploadRate" | "networkDownloadRate" | "networkCombinedRate"
-type PageSettings = { pip1: PipValueKey; pip2: PipValueKey; pip3: PipValueKey; pip4: PipValueKey; pip5: MetricKey; selectedMetric: MetricKey; refreshInterval: number }
+type PipStyle = "rectangle" | "bar"
+type PageSettings = { pip1: PipValueKey; pip2: PipValueKey; pip3: PipValueKey; pip4: PipValueKey; pip5: MetricKey; selectedMetric: MetricKey; refreshInterval: number; pipStyle: PipStyle }
 type Sample = { time: Date; values: Partial<Record<MetricKey, number>> }
 const metricNames: Record<MetricKey, string> = { chargePower: "充电功率", batteryPower: "电池功率", batteryCurrent: "电池电流", cpuMax: "CPU 最高温度", cpuUsage: "CPU 使用率", networkRateTotal: "上下行总速率" }
 const metricColors: Record<MetricKey, string> = { chargePower: "#59E680", batteryPower: "#66B8FF", batteryCurrent: "#FFD148", cpuMax: "#FF9947", cpuUsage: "#A78BFA", networkRateTotal: "#4DD0E1" }
@@ -42,9 +43,10 @@ function loadPageSettings(): PageSettings {
       pip4: pipValueKeys.includes(parsed.pip4) ? parsed.pip4 : "batteryCurrentLive",
       pip5: metricKeys.includes(parsed.pip5) ? parsed.pip5 : metricKeys.includes(parsed.pipRow2) ? parsed.pipRow2 : "chargePower",
       selectedMetric: metricKeys.includes(parsed.selectedMetric) ? parsed.selectedMetric : "chargePower",
-      refreshInterval: refreshIntervals.includes(parsed.refreshInterval) ? parsed.refreshInterval : 400
+      refreshInterval: refreshIntervals.includes(parsed.refreshInterval) ? parsed.refreshInterval : 400,
+      pipStyle: parsed.pipStyle === "bar" ? "bar" : "rectangle"
     }
-  } catch { return { pip1: "usbCurrent", pip2: "usbVoltage", pip3: "usbPower", pip4: "batteryCurrentLive", pip5: "chargePower", selectedMetric: "chargePower", refreshInterval: 400 } }
+  } catch { return { pip1: "usbCurrent", pip2: "usbVoltage", pip3: "usbPower", pip4: "batteryCurrentLive", pip5: "chargePower", selectedMetric: "chargePower", refreshInterval: 400, pipStyle: "rectangle" } }
 }
 function savePageSettings(settings: PageSettings) {
   try { FileManager.writeAsStringSync(settingsPath, JSON.stringify(settings)) } catch (error) { console.log(`设置保存失败：${String(error)}`) }
@@ -52,6 +54,7 @@ function savePageSettings(settings: PageSettings) {
 let cRuntimeAccessGranted: boolean | null = null
 let pipSelectionDialogOpen = false
 let previousCPUTicks: number[] | null = null
+let lastValidCPUUsage: { value: number; time: number } | null = null
 let previousNetwork: { upload: number; download: number; time: number } | null = null
 let networkTotals = { upload: 0, download: 0 }
 let networkStats: NetworkStats | undefined
@@ -337,30 +340,31 @@ function sensorSections(result: SensorReadResult, history: Sample[] = []) {
   })
   return { charge, battery, chip, pip }
 }
-function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, onStopped }: { value: { value: string }; pip1: { value: PipValueKey }; pip2: { value: PipValueKey }; pip3: { value: PipValueKey }; pip4: { value: PipValueKey }; pip5: { value: MetricKey }; onStopped: () => void }) {
+function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onStopped }: { value: { value: string }; pip1: { value: PipValueKey }; pip2: { value: PipValueKey }; pip3: { value: PipValueKey }; pip4: { value: PipValueKey }; pip5: { value: MetricKey }; pipStyle: { value: PipStyle }; onStopped: () => void }) {
   type PipItem = [string, string, string, string?]
   let data: Record<string, PipItem>
   try { data = JSON.parse(value.value) as Record<string, PipItem> } catch { data = {} }
-  const cell = (key: PipValueKey, width = 86) => {
+  const cell = (key: PipValueKey, width = 86, compact = false) => {
     const item = data[key] ?? ["—", "—", "#8C8C8C"]
-    return <VStack spacing={1} frame={{ width, height: 46 }}>
-      <Text foregroundStyle="#8C8C8C" font={9} bold lineLimit={1} minScaleFactor={0.7}>{item[0]}</Text>
-      <Text foregroundStyle={item[2] as any} font={15} fontWeight="bold" monospaced lineLimit={1} minScaleFactor={key === "networkUploadRate" || key === "networkDownloadRate" || key === "networkCombinedRate" ? 1 : 0.65}>{item[1]}</Text>
+    return <VStack spacing={compact ? 0 : 1} frame={{ width, height: compact ? 36 : 46 }}>
+      <Text foregroundStyle="#8C8C8C" font={compact ? 6 : 9} bold lineLimit={1} minScaleFactor={0.7}>{item[0]}</Text>
+      <Text foregroundStyle={item[2] as any} font={compact ? 9 : 15} fontWeight="bold" monospaced lineLimit={1} minScaleFactor={key === "networkUploadRate" || key === "networkDownloadRate" || key === "networkCombinedRate" ? 1 : 0.65}>{item[1]}</Text>
     </VStack>
   }
-  const curveCell = (key: MetricKey) => {
+  const curveCell = (key: MetricKey, width = 170, compact = false) => {
     const [, , color, pointsText = "[]"] = data[key] ?? ["—", "—", "#8C8C8C", "[]"]
     let points: number[] = []
     try { points = JSON.parse(pointsText) as number[] } catch {}
-    return <HStack spacing={2} frame={{ width: 170, height: 46 }}>
+    return <HStack spacing={2} frame={{ width, height: compact ? 36 : 46 }}>
       {points.length > 1
-        ? <Chart frame={{ width: 150, height: 30 }} offset={{ x: -5, y: 3 }} chartXAxis="hidden" chartYAxis="hidden" chartLegend="hidden"><AreaChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: areaGradient(color) as any, interpolationMethod: "catmullRom" }))} /><LineChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: color as any, lineStyle: { lineWidth: 1.5 }, interpolationMethod: "catmullRom" }))} /></Chart>
+        ? <Chart frame={{ width: compact ? width - 10 : 150, height: compact ? 20 : 30 }} offset={{ x: compact ? 0 : -5, y: compact ? 0 : 3 }} chartXAxis="hidden" chartYAxis="hidden" chartLegend="hidden"><AreaChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: areaGradient(color) as any, interpolationMethod: "catmullRom" }))} /><LineChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: color as any, lineStyle: { lineWidth: 1.5 }, interpolationMethod: "catmullRom" }))} /></Chart>
         : <Text foregroundStyle="#777" font={9}>采集中…</Text>}
     </HStack>
   }
-  return <VStack spacing={0} frame={{ width: 280, height: 112 }} background="black" onPipStart={() => {}} onPipStop={onStopped}>
-    <HStack spacing={5} frame={{ width: 280, height: 44 }}>{cell(pip1.value)}{cell(pip2.value)}{cell(pip3.value)}</HStack>
-    <HStack spacing={4} frame={{ width: 280, height: 44 }}>{cell(pip4.value)}{curveCell(pip5.value)}</HStack>
+  return <VStack spacing={0} frame={{ width: 280, height: pipStyle.value === "bar" ? 29 : 112 }} background="black" onPipStart={() => {}} onPipStop={onStopped}>
+    {pipStyle.value === "bar"
+      ? <HStack spacing={2} frame={{ width: 280, height: 36 }}>{cell(pip1.value, 50, true)}{cell(pip2.value, 50, true)}{cell(pip3.value, 50, true)}{cell(pip4.value, 50, true)}{curveCell(pip5.value, 64, true)}</HStack>
+      : <><HStack spacing={5} frame={{ width: 280, height: 44 }}>{cell(pip1.value)}{cell(pip2.value)}{cell(pip3.value)}</HStack><HStack spacing={4} frame={{ width: 280, height: 44 }}>{cell(pip4.value)}{curveCell(pip5.value)}</HStack></>}
   </VStack>
 }
 function LiveDashboard({ result, samples, selectedMetric }: { result: { value: SensorReadResult }; samples: { value: Sample[] }; selectedMetric: { value: MetricKey } }) {
@@ -416,6 +420,7 @@ function DevicePage() {
   const selectedMetric = useObservable<MetricKey>(settings.selectedMetric)
   const samples = useObservable<Sample[]>([])
   const refreshInterval = useObservable<number>(settings.refreshInterval)
+  const pipStyle = useObservable<PipStyle>(settings.pipStyle)
   const choosePipValue = async (title: string, setting: { value: PipValueKey; setValue: (value: PipValueKey) => void }) => {
     pipSelectionDialogOpen = true
     try {
@@ -437,6 +442,14 @@ function DevicePage() {
       if (selected != null) refreshInterval.setValue(refreshIntervals[selected])
     } finally { pipSelectionDialogOpen = false }
   }
+  const choosePipStyle = async () => {
+    pipSelectionDialogOpen = true
+    try {
+      const options: { key: PipStyle; label: string }[] = [{ key: "rectangle", label: "矩形" }, { key: "bar", label: "条形" }]
+      const selected = await Dialog.actionSheet({ title: "PiP 样式", actions: options.map(option => ({ label: option.label })) })
+      if (selected != null) pipStyle.setValue(options[selected].key)
+    } finally { pipSelectionDialogOpen = false }
+  }
   useEffect(() => {
     let dead = false, timer: ReturnType<typeof setTimeout> | undefined
     let pipUpdateTimer: ReturnType<typeof setTimeout> | undefined
@@ -456,9 +469,18 @@ function DevicePage() {
       try {
         const readStartedAt = Date.now()
         const hasAccess = await ensureCActiveAccess()
-        const next = hasAccess
+        const next: SensorReadResult = hasAccess
           ? await Thread.runInBackground(readHIDSensors)
           : { sensors: [], error: "未获 cRuntime / FFI 授权，未调用传感器 API。" }
+        const cpuSampleTime = Date.now()
+        if (next.cpuUsage != null && Number.isFinite(next.cpuUsage)) {
+          lastValidCPUUsage = { value: next.cpuUsage, time: cpuSampleTime }
+        } else if (lastValidCPUUsage && cpuSampleTime - lastValidCPUUsage.time <= 3000) {
+          next.cpuUsage = lastValidCPUUsage.value
+        } else {
+          lastValidCPUUsage = null
+          next.cpuUsage = undefined
+        }
         next.network = sampleNetwork()
         next.elapsedMs = Date.now() - readStartedAt
         if (!dead) {
@@ -493,13 +515,14 @@ function DevicePage() {
       if (pipUpdateTimer) clearTimeout(pipUpdateTimer)
     }
   }, [])
-  useEffect(() => { savePageSettings({ pip1: pip1.value, pip2: pip2.value, pip3: pip3.value, pip4: pip4.value, pip5: pip5.value, selectedMetric: selectedMetric.value, refreshInterval: refreshInterval.value }) }, [pip1.value, pip2.value, pip3.value, pip4.value, pip5.value, selectedMetric.value, refreshInterval.value])
+  useEffect(() => { savePageSettings({ pip1: pip1.value, pip2: pip2.value, pip3: pip3.value, pip4: pip4.value, pip5: pip5.value, selectedMetric: selectedMetric.value, refreshInterval: refreshInterval.value, pipStyle: pipStyle.value }) }, [pip1.value, pip2.value, pip3.value, pip4.value, pip5.value, selectedMetric.value, refreshInterval.value, pipStyle.value])
   const pipSettingsSection = <Section header={<Text font={14}>PiP 内容（上排 1–3，下排 4–5）</Text>}>
     {[{ title: "位置 1", state: pip1 }, { title: "位置 2", state: pip2 }, { title: "位置 3", state: pip3 }, { title: "位置 4", state: pip4 }].map(({ title, state }) => <Button buttonStyle="plain" frame={{ maxWidth: "infinity", alignment: "leading" }} action={() => { void choosePipValue(title, state) }}><HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}><Text font={14}>{title}</Text><Text font={14} foregroundStyle="#8C8C8C">{pipValueOptions.find(option => option.key === state.value)?.label ?? "选择内容"}</Text></HStack></Button>)}
     <Button buttonStyle="plain" frame={{ maxWidth: "infinity", alignment: "leading" }} action={() => { void choosePipCurve() }}><HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}><Text font={14}>位置 5（曲线）</Text><Text font={14} foregroundStyle="#8C8C8C">{metricNames[pip5.value]}曲线</Text></HStack></Button>
     <Button buttonStyle="plain" frame={{ maxWidth: "infinity", alignment: "leading" }} action={() => { void chooseRefreshInterval() }}><HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}><Text font={14}>刷新时间</Text><Text font={14} foregroundStyle="#8C8C8C">{refreshInterval.value} ms</Text></HStack></Button>
+     <Button buttonStyle="plain" frame={{ maxWidth: "infinity", alignment: "leading" }} action={() => { void choosePipStyle() }}><HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}><Text font={14}>PiP 样式</Text><Text font={14} foregroundStyle="#8C8C8C">{pipStyle.value === "bar" ? "条形" : "矩形"}</Text></HStack></Button>
   </Section>
-  return <NavigationStack><List scrollDisabled={false} navigationTitle="设备状态" navigationBarTitleDisplayMode="inline" safeAreaInset={{ bottom: { spacing: 0, content: <HStack spacing={8} padding={{ horizontal: 12, vertical: 12 }}><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { closing.setValue(true); pipPresented.setValue(false); setTimeout(() => dismiss(), 40) }}><Text font={16} bold>关闭</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { void Script.minimize() }}><Text font={16} bold>最小化</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => pipPresented.setValue(!pipPresented.value)}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button></HStack> } }} pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} onStopped={() => { if (pipPresented.value && !closing.value) setTimeout(() => { if (pipPresented.value && !closing.value) pipPresented.setValue(true) }, 1000) }} /> }}>
+  return <NavigationStack><List scrollDisabled={false} navigationTitle="设备状态" navigationBarTitleDisplayMode="inline" safeAreaInset={{ bottom: { spacing: 0, content: <HStack spacing={8} padding={{ horizontal: 12, vertical: 12 }}><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { closing.setValue(true); pipPresented.setValue(false); setTimeout(() => dismiss(), 40) }}><Text font={16} bold>关闭</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { void Script.minimize() }}><Text font={16} bold>最小化</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => pipPresented.setValue(!pipPresented.value)}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button></HStack> } }} pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} pipStyle={pipStyle} onStopped={() => { if (pipPresented.value && !closing.value) setTimeout(() => { if (pipPresented.value && !closing.value) pipPresented.setValue(true) }, 1000) }} /> }}>
     <LiveDashboard result={result} samples={samples} selectedMetric={selectedMetric} />
     {pipSettingsSection}
   </List></NavigationStack>

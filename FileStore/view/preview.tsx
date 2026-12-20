@@ -1,6 +1,6 @@
 // 预览容器 - TabView 主布局 + 全屏切换 + 退出
 
-import { Script, Navigation, TabView, Tab, Group, EmptyView, ZStack, useState, useEffect, useRef } from "scripting"
+import { Script, Navigation, Device, TabView, Tab, Group, EmptyView, ZStack, useState, useEffect, useRef } from "scripting"
 import { getAllBookmarks, Bookmark } from "../manager/BookmarkManager"
 import { readSettings, saveSettings } from "../manager/Settings"
 // import { HomePage } from "./HomePage";
@@ -127,12 +127,12 @@ export function HomeView({
   return (
     <ZStack alignment="bottomTrailing" frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
       <TabView
-        //tabBarMinimizeBehavior={"onScrollDown"}
+        tabViewStyle="sidebarAdaptable"
         tabBarMinimizeBehavior={settings.tabBarMinimizeOnScroll ? "onScrollDown" : "never"}
+        tabViewSearchActivation={Number.parseInt(Device.systemVersion, 10) >= 26 ? "searchTabSelection" : undefined}
         tabIndex={tabIndex}
         onTabIndexChanged={handleTabChange}
         labelStyle="iconOnly"
-        tabBarVisibility="hidden"
       >
 
         <Tab title="双栏浏览" systemImage="book.pages.fill" value={0}>
@@ -170,7 +170,7 @@ export function HomeView({
           </Group>
         </Tab>
 
-        <Tab title="退出" systemImage="pencil.slash" value={3} role={settings.showExitButton ? "search" : undefined}>
+        <Tab title="退出" systemImage="pencil.slash" value={3} role="search">
           <EmptyView />
         </Tab>
       </TabView>

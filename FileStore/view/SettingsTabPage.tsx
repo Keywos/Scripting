@@ -192,7 +192,6 @@ export function SettingsTabPage({ settings, onSettingsChange, bookmarks, onSwitc
           </Picker>
           <Toggle title="显示文件夹内项目个数" value={settings.showFolderItemCounts ?? true} onChanged={(value: boolean) => update({ showFolderItemCounts: value })} listRowInsets={{ top: 0, bottom: 0, leading: 30, trailing: 10 }} />
           <Toggle title="滑动时隐藏TAB" value={settings.tabBarMinimizeOnScroll ?? true} onChanged={(value: boolean) => update({ tabBarMinimizeOnScroll: value })} listRowInsets={{ top: 0, bottom: 0, leading: 30, trailing: 10 }} />
-          <Toggle title="独立显示退出按钮" value={settings.showExitButton} onChanged={(value: boolean) => update({ showExitButton: value })} listRowInsets={{ top: 0, bottom: 0, leading: 30, trailing: 10 }} />
         </Section>
 
         {/* ── 底部留白 ── */}

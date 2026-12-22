@@ -7,37 +7,35 @@
   "localizedDescriptions": {
     "de": "",
     "fr": "",
-    "zh": "分析电池健康数据",
+    "zh": "分析同步的电池健康诊断数据。",
     "ru": "",
     "it": "",
     "ja": "",
     "pt": "",
-    "en": "Analyze battery health from synced diagnostic files",
+    "en": "Analyze battery health from synced diagnostic files.",
     "es": ""
   },
-  "permissions": null,
-  "description": null,
+  "permissions": [],
+  "description": "Analyze battery health from synced diagnostic files.",
   "intentInputTypes": [
     "fileURLs",
     "Text",
     "FileURLs"
   ],
-  "author" : {
-    "name" : "Keywos",
-    "homepage" : "https:\/\/github.com\/Keywos",
-    "email" : null
+  "author": {
+    "name": "Keywos",
+    "github": "Keywos"
   },
   "version": "1.1.0",
   "contributors": [],
   "remoteResource": {
-    "autoUpdateInterval": null,
-    "url": "https://github.com/Keywos/Scripting/tree/mai/BatteryHealth",
-    "hash": ""
+    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/battery-health",
+    "autoUpdateInterval": null
   },
   "localizedNames": {
-    "zh": "",
+    "zh": "BatteryHealth",
     "ja": "",
-    "en": "",
+    "en": "BatteryHealth",
     "ru": "",
     "fr": "",
     "it": "",

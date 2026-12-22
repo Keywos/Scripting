@@ -1,0 +1,48 @@
+{
+  "iconImage": null,
+  "localizedNames": {
+    "ja": "",
+    "zh": "Power-X",
+    "it": "",
+    "fr": "",
+    "ru": "",
+    "es": "",
+    "pt": "",
+    "de": "",
+    "en": "Power-X"
+  },
+  "contributors": [],
+  "intentInputTypes": [],
+  "remoteDefinitionId": null,
+  "color": "rgba(0, 0, 0, 1.00)",
+  "icon": "cpu.fill",
+  "runInApp": false,
+  "author": {
+    "name": "Keywos",
+    "github": "Keywos"
+  },
+  "permissions": [
+    "cRuntime",
+    "objcRuntime",
+    "fileSystem"
+  ],
+  "version": "1.0.2",
+  "entry": "index.tsx",
+  "name": "Power-X",
+  "remoteResource": {
+    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/power-x",
+    "autoUpdateInterval": null
+  },
+  "description": "Monitor power, battery temperature, CPU, network, and live sensor data.",
+  "localizedDescriptions": {
+    "fr": "",
+    "pt": "",
+    "de": "",
+    "zh": "实时监控电源、电池温度、CPU 和网络数据。",
+    "it": "",
+    "ru": "",
+    "ja": "",
+    "es": "",
+    "en": "Monitor power, battery temperature, CPU, network, and live sensor data."
+  }
+}

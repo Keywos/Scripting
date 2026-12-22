@@ -1,6 +1,6 @@
 import { Script } from "scripting"
 import { defineFunction, defineHandle, owned, borrowed, pointer } from "FFI"
-import { Navigation, NavigationStack, List, Section, Button, Text, HStack, VStack, Spacer, Picker, Chart, LineChart, AreaChart, useObservable, useEffect } from "scripting"
+import { Navigation, NavigationStack, List, Section, Button, Text, HStack, VStack, Picker, Chart, LineChart, AreaChart, useObservable, useEffect } from "scripting"
 
 // IOHID symbols are not part of the editor's built-in prototype catalog;
 // the declarations below are based on the upstream MiniWatts C typedefs.
@@ -20,9 +20,19 @@ const metricNames: Record<MetricKey, string> = { chargePower: "充电功率", ba
 const metricColors: Record<MetricKey, string> = { chargePower: "#59E680", batteryPower: "#66B8FF", batteryCurrent: "#FFD148", cpuMax: "#FF9947", cpuUsage: "#A78BFA", networkRateTotal: "#4DD0E1" }
 const metricKeys: MetricKey[] = ["chargePower", "batteryPower", "batteryCurrent", "cpuMax", "cpuUsage", "networkRateTotal"]
 const refreshIntervals = [200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000]
+const networkUnits = ["B", "K", "M", "G", "T"]
 const areaGradient = (hex: string) => {
   const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16)
   return { colors: [`rgba(${r},${g},${b},0)`, `rgba(${r},${g},${b},0.42)`], startPoint: "bottom" as const, endPoint: "top" as const }
+}
+const gradientCache = new Map<string, ReturnType<typeof areaGradient>>()
+const cachedAreaGradient = (hex: string) => {
+  let gradient = gradientCache.get(hex)
+  if (!gradient) {
+    gradient = areaGradient(hex)
+    gradientCache.set(hex, gradient)
+  }
+  return gradient
 }
 const pipValueOptions: { key: PipValueKey; label: string }[] = [
   { key: "usbCurrent", label: "USB 电流" }, { key: "usbVoltage", label: "USB 电压" }, { key: "usbPower", label: "USB 功率" }, { key: "wirelessPower", label: "无线输入功率" },
@@ -58,6 +68,8 @@ let lastValidCPUUsage: { value: number; time: number } | null = null
 let previousNetwork: { upload: number; download: number; time: number } | null = null
 let networkTotals = { upload: 0, download: 0 }
 let networkStats: NetworkStats | undefined
+let cachedPipValue = ""
+let cachedPipData: Record<string, [string, string, string, string?]> = {}
 
 // Build FFI wrappers once instead of reconstructing them on every 900 ms sample.
 const cfObject = defineHandle({ type: "pointer", release: "CFRelease", framework: "CoreFoundation" })
@@ -88,25 +100,27 @@ const ifIndexToName = defineFunction("if_indextoname", {
 
 // sysctl(CTL_NET, PF_ROUTE, 0, AF_UNSPEC, NET_RT_IFLIST2, 0) returns RTM_IFINFO2 records.
 const netSysctl = cFunction("sysctl", { returns: "int", parameters: [pointer("int32_t"), "uint32_t", pointer("uint8_t"), pointer("uint64_t"), pointer("uint8_t"), "uint64_t"] })
-
-
-
+const int32Pointer = pointer("int32_t")
+const networkSizePointer = pointer("uint64_t")
+const networkBytesPointer = pointer("uint8_t")
+const networkMib = [4, 17, 0, 0, 6, 0]
+const machHostSelf = cFunction("mach_host_self", { returns: "int", parameters: [] })
+const hostStatistics = cFunction("host_statistics", { returns: "int", parameters: ["int", "int", int32Pointer, int32Pointer] })
 
 function readLE16(bytes: any, offset: number) { return bytes.read(offset) | (bytes.read(offset + 1) << 8) }
 function readLE32(bytes: any, offset: number) { return (bytes.read(offset) | (bytes.read(offset + 1) << 8) | (bytes.read(offset + 2) << 16) | (bytes.read(offset + 3) << 24)) >>> 0 }
 function readLE64(bytes: any, offset: number) { return readLE32(bytes, offset) + readLE32(bytes, offset + 4) * 0x1_0000_0000 }
 function readNetworkTotals(): { upload: number; download: number } {
-  const int32 = pointer("int32_t"), size64 = pointer("uint64_t"), bytes = pointer("uint8_t")
-  const mib = int32.allocate(6), length = size64.allocate(), nameBuffer = bytes.allocate(16)
+  const mib = int32Pointer.allocate(6), length = networkSizePointer.allocate(), nameBuffer = networkBytesPointer.allocate(16)
   let data: any
   try {
     // CTL_NET=4, PF_ROUTE=17, protocol=0, AF_UNSPEC=0, NET_RT_IFLIST2=6.
-    ;[4, 17, 0, 0, 6, 0].forEach((value, index) => mib.write(index, value))
+    ;networkMib.forEach((value, index) => mib.write(index, value))
     length.write(0, 0)
     if (netSysctl(mib, 6, null, length, null, 0) !== 0) throw new Error("sysctl 无法查询网络统计长度")
     const required = length.read(0)
     if (!Number.isSafeInteger(required) || required < 1 || required > 1_048_576) throw new Error(`NET_RT_IFLIST2 缓冲区长度异常：${required}`)
-    data = bytes.allocate(required)
+    data = networkBytesPointer.allocate(required)
     length.write(0, required)
     if (netSysctl(mib, 6, data, length, null, 0) !== 0) throw new Error("sysctl 读取 NET_RT_IFLIST2 失败")
     const actual = Math.min(length.read(0), required)
@@ -159,18 +173,16 @@ function sampleNetwork(): NetworkStats {
 }
 const networkBytesText = (bytes?: number) => {
   if (bytes == null || !Number.isFinite(bytes)) return "—"
-  const units = ["B", "K", "M", "G", "T"]
   let value = bytes, unit = 0
-  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++ }
-  return `${value.toFixed(unit || value === 0 ? 2 : 0)} ${units[unit]}`
+  while (value >= 1000 && unit < networkUnits.length - 1) { value /= 1000; unit++ }
+  return `${value.toFixed(unit || value === 0 ? 2 : 0)} ${networkUnits[unit]}`
 }
 const networkRateText = (rate?: number) => `${networkBytesText(rate)}/s`
 const networkPipRateText = (rate?: number) => {
   if (rate == null || !Number.isFinite(rate)) return "—/s"
-  const units = ["B", "K", "M", "G", "T"]
   let value = rate, unit = 0
-  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++ }
-  return `${value.toFixed(unit ? 1 : value === 0 ? 2 : 0)} ${units[unit]}/s`
+  while (value >= 1000 && unit < networkUnits.length - 1) { value /= 1000; unit++ }
+  return `${value.toFixed(unit ? 1 : value === 0 ? 2 : 0)} ${networkUnits[unit]}/s`
 }
 
 async function ensureCActiveAccess(): Promise<boolean> {
@@ -183,11 +195,8 @@ async function ensureCActiveAccess(): Promise<boolean> {
 
 function readSystemCPUUsage(): { usage?: number; error?: string } {
   try {
-    const int32 = pointer("int32_t")
-    const machHostSelf = cFunction("mach_host_self", { returns: "int", parameters: [] })
-    const hostStatistics = cFunction("host_statistics", { returns: "int", parameters: ["int", "int", int32, int32] })
-    const ticks = int32.allocate(4)
-    const count = int32.allocate()
+    const ticks = int32Pointer.allocate(4)
+    const count = int32Pointer.allocate()
     try {
       count.write(0, 4) // HOST_CPU_LOAD_INFO_COUNT: user, system, idle, nice
       const status = hostStatistics(machHostSelf(), 3 /* HOST_CPU_LOAD_INFO */, ticks, count)
@@ -208,7 +217,7 @@ function readSystemCPUUsage(): { usage?: number; error?: string } {
   }
 }
 
-function readHIDSensors(): SensorReadResult {
+function readHIDSensors(includeCPU = true): SensorReadResult {
   try {
     const client = createClient(null)
     if (!client) throw new Error("IOHIDEventSystemClientCreate returned null")
@@ -260,7 +269,7 @@ function readHIDSensors(): SensorReadResult {
         } finally { services.dispose() }
       }
 
-      const cpu = readSystemCPUUsage()
+      const cpu = includeCPU ? readSystemCPUUsage() : {}
       const cpuFields = { cpuUsage: cpu.usage, cpuUsageError: cpu.error }
       return readings.length
         ? { sensors: readings, ...cpuFields }
@@ -273,39 +282,60 @@ function readHIDSensors(): SensorReadResult {
 
 function sensorSections(result: SensorReadResult, history: Sample[] = []) {
   if (result.error) {
-    const errorRow: [string, string, string][] = [["STATUS", "读取失败", "#FF9947"], ["DETAIL", result.error, "#FF9947"], ["—", "—", "#8C8C8C"]]
-    const blankRow: [string, string, string][] = [["—", "—", "#8C8C8C"], ["—", "—", "#8C8C8C"], ["—", "—", "#8C8C8C"]]
     const errorPip: Record<string, [string, string, string, string]> = Object.fromEntries([...pipValueKeys, ...metricKeys].map(key => [key, [String(key).toUpperCase(), "—", "#8C8C8C", "[]"]]))
     return { charge: result.error, battery: "读取失败", chip: "读取失败", pip: JSON.stringify(errorPip) }
   }
   const sensors = result.sensors
-  const find = (name: string) => sensors.find(s => s.name === name)
+  const sensorByName = new Map(sensors.map(sensor => [sensor.name, sensor]))
+  const find = (name: string) => sensorByName.get(name)
   const fmt = (s: Sensor | undefined) => s ? `${s.value.toFixed(3)} ${s.kind === "current" ? "A" : "V"}` : "—"
   const line = (a: string, v: string, title: string) => { const c = find(a), voltage = find(v); return `${title}\n电流 ${fmt(c)}　电压 ${fmt(voltage)}${c && voltage ? `　${(c.value * voltage.value).toFixed(2)} W` : ""}` }
   const charge = [line("Charger IQ0u", "Charger VQ0u", `USB‑C 输入${result.elapsedMs == null ? "" : `  读取耗时　${result.elapsedMs} ms`}`), line("Charger IQ1u", "Charger VQ1u", "无线输入")].join("\n\n")
-  const temps = sensors.filter(s => s.kind === "temperature" && /battery|gas gauge/i.test(s.name))
+  const temps: Sensor[] = [], pmuTemps: Sensor[] = [], nandTemps: Sensor[] = []
+  let batteryTempTotal = 0, batteryTempMaximum: number | undefined
+  let pmuMaximumValue: number | undefined, nandMaximumValue: number | undefined
+  let tq0dTemp: Sensor | undefined
+  for (const sensor of sensors) {
+    if (sensor.kind !== "temperature") continue
+    if (/battery|gas gauge/i.test(sensor.name)) {
+      temps.push(sensor)
+      batteryTempTotal += sensor.value
+      if (batteryTempMaximum == null || sensor.value > batteryTempMaximum) batteryTempMaximum = sensor.value
+    }
+    if (/pmu/i.test(sensor.name) && !/tcal/i.test(sensor.name) && sensor.value >= 0) {
+      pmuTemps.push(sensor)
+      if (pmuMaximumValue == null || sensor.value > pmuMaximumValue) pmuMaximumValue = sensor.value
+    }
+    if (/nand/i.test(sensor.name)) {
+      nandTemps.push(sensor)
+      if (nandMaximumValue == null || sensor.value > nandMaximumValue) nandMaximumValue = sensor.value
+    }
+    if (/tq0d/i.test(sensor.name)) tq0dTemp = sensor
+  }
   const raw = find("Charger IQ0B"), voltage = find("PMU VP0u") || find("Charger VQ0l")
   const active = (find("Charger IQ0u")?.value ?? 0) > 0 || (find("Charger IQ1u")?.value ?? 0) > 0
   const current = !active && raw?.value === 0 ? undefined : raw
   const currentText = current ? fmt(current) : "--"
   const power = current && voltage ? `${(current.value * voltage.value).toFixed(2)} W` : "--"
-  const batterySummary = temps.length ? `平均温度 ${(temps.reduce((n,s)=>n+s.value,0)/temps.length).toFixed(1)} °C\n最高温度 ${Math.max(...temps.map(s=>s.value)).toFixed(1)} °C` : "平均温度 —\n最高温度 —"
+  const batterySummary = temps.length ? `平均温度 ${(batteryTempTotal / temps.length).toFixed(1)} °C\n最高温度 ${batteryTempMaximum!.toFixed(1)} °C` : "平均温度 —\n最高温度 —"
   const battery = `${batterySummary}\n\n电压 ${fmt(voltage)}\nIOHID 电流 ${currentText}\n功率 ${power}`
-  const pmuTemps = sensors.filter(s => s.kind === "temperature" && /pmu/i.test(s.name) && !/tcal/i.test(s.name) && s.value >= 0)
-  const nandTemps = sensors.filter(s => s.kind === "temperature" && /nand/i.test(s.name))
-  const tq0dTemp = sensors.find(s => s.kind === "temperature" && /tq0d/i.test(s.name))
-  const pmuMaximum = pmuTemps.length ? `${Math.max(...pmuTemps.map(s=>s.value)).toFixed(1)} °C` : "—"
+  const pmuMaximum = pmuMaximumValue == null ? "—" : `${pmuMaximumValue.toFixed(1)} °C`
   const pmuSummary = `PMU 最高 ${pmuMaximum}`
-  const chip = `${pmuSummary}\nNAND ${nandTemps.length ? `${Math.max(...nandTemps.map(s=>s.value)).toFixed(1)} °C` : "—"}\n充电芯片 TQ0D ${tq0dTemp ? `${tq0dTemp.value.toFixed(1)} °C` : "—"}`
-  const maxTempText = (group: Sensor[]) => group.length ? `${Math.max(...group.map(s => s.value)).toFixed(1)} °C` : "—"
-  const sparkline = (key: MetricKey) => JSON.stringify(history.slice(-32).map(sample => sample.values[key]).filter((value): value is number => value != null && Number.isFinite(value)))
+  const chip = `${pmuSummary}\nNAND ${nandMaximumValue == null ? "—" : `${nandMaximumValue.toFixed(1)} °C`}\n充电芯片 TQ0D ${tq0dTemp ? `${tq0dTemp.value.toFixed(1)} °C` : "—"}`
+  const recentHistory = history.slice(-60)
+   const sparkHistory = recentHistory.slice(-32)
+   const maxTempText = (group: Sensor[]) => group.length ? `${Math.max(...group.map(s => s.value)).toFixed(1)} °C` : "—"
+  const sparkline = (key: MetricKey) => JSON.stringify(sparkHistory.map(sample => sample.values[key]).filter((value): value is number => value != null && Number.isFinite(value)))
   const currentMetric = (key: MetricKey) => {
     const value = history.at(-1)?.values[key]
     return value == null ? "—" : key === "cpuUsage" ? `${value.toFixed(1)} %` : key === "networkRateTotal" ? networkPipRateText(value) : `${value.toFixed(key === "cpuMax" ? 1 : 2)}${key === "cpuMax" ? "°" : key === "batteryCurrent" ? "A" : "W"}`
   }
-  const peakMetric = (key: MetricKey) => {
-    const values = history.slice(-60).map(sample => sample.values[key]).filter((value): value is number => value != null && Number.isFinite(value))
-    return values.length ? Math.max(...values) : undefined
+  const peaks: Partial<Record<MetricKey, number>> = {}
+  for (const sample of recentHistory) {
+    for (const key of ["chargePower", "batteryPower", "batteryCurrent", "cpuMax"] as const) {
+      const value = sample.values[key]
+      if (value != null && Number.isFinite(value) && (peaks[key] == null || value > peaks[key]!)) peaks[key] = value
+    }
   }
   const metricText = (key: MetricKey, value: number | undefined) => value == null ? "—" : key === "cpuUsage" ? `${value.toFixed(1)} %` : key === "networkRateTotal" ? networkRateText(value) : `${value.toFixed(key === "cpuMax" ? 1 : 2)}${key === "cpuMax" ? " °C" : key === "batteryCurrent" ? " A" : " W"}`
   const usbCurrent = find("Charger IQ0u"), usbVoltage = find("Charger VQ0u"), wirelessCurrent = find("Charger IQ1u"), wirelessVoltage = find("Charger VQ1u")
@@ -327,10 +357,10 @@ function sensorSections(result: SensorReadResult, history: Sample[] = []) {
     networkCombinedRate: ["NET TOTAL/s", networkPipRateText((result.network?.uploadBps ?? 0) + (result.network?.downloadBps ?? 0)), "#4DD0E1"],
     nandMax: ["NAND MAX", maxTempText(nandTemps), "#DB99FF"],
     chargerIc: ["CHARGER IC", tq0dTemp ? `${tq0dTemp.value.toFixed(1)} °C` : "—", "#DB99FF"],
-    peakChargePower: ["CHARGE MAX", metricText("chargePower", peakMetric("chargePower")), metricColors.chargePower],
-    peakBatteryPower: ["BATTERY MAX", metricText("batteryPower", peakMetric("batteryPower")), metricColors.batteryPower],
-    peakBatteryCurrent: ["CURRENT MAX", metricText("batteryCurrent", peakMetric("batteryCurrent")), metricColors.batteryCurrent],
-    peakCpuMax: ["CPU MAX", metricText("cpuMax", peakMetric("cpuMax")), metricColors.cpuMax],
+    peakChargePower: ["CHARGE MAX", metricText("chargePower", peaks.chargePower), metricColors.chargePower],
+    peakBatteryPower: ["BATTERY MAX", metricText("batteryPower", peaks.batteryPower), metricColors.batteryPower],
+    peakBatteryCurrent: ["CURRENT MAX", metricText("batteryCurrent", peaks.batteryCurrent), metricColors.batteryCurrent],
+    peakCpuMax: ["CPU MAX", metricText("cpuMax", peaks.cpuMax), metricColors.cpuMax],
     chargePower: ["CHARGE", currentMetric("chargePower"), metricColors.chargePower, sparkline("chargePower")],
     batteryPower: ["BATTERY", currentMetric("batteryPower"), metricColors.batteryPower, sparkline("batteryPower")],
     batteryCurrent: ["BATTERY", currentMetric("batteryCurrent"), metricColors.batteryCurrent, sparkline("batteryCurrent")],
@@ -341,9 +371,11 @@ function sensorSections(result: SensorReadResult, history: Sample[] = []) {
   return { charge, battery, chip, pip }
 }
 function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onStopped }: { value: { value: string }; pip1: { value: PipValueKey }; pip2: { value: PipValueKey }; pip3: { value: PipValueKey }; pip4: { value: PipValueKey }; pip5: { value: MetricKey }; pipStyle: { value: PipStyle }; onStopped: () => void }) {
-  type PipItem = [string, string, string, string?]
-  let data: Record<string, PipItem>
-  try { data = JSON.parse(value.value) as Record<string, PipItem> } catch { data = {} }
+  if (value.value !== cachedPipValue) {
+    cachedPipValue = value.value
+    try { cachedPipData = JSON.parse(value.value) as Record<string, [string, string, string, string?]> } catch { cachedPipData = {} }
+  }
+  const data = cachedPipData
   const cell = (key: PipValueKey, width = 86, compact = false) => {
     const item = data[key] ?? ["—", "—", "#8C8C8C"]
     return <VStack spacing={compact ? 0 : 1} frame={{ width, height: compact ? 36 : 46 }}>
@@ -353,37 +385,49 @@ function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onStopped }
   }
   const curveCell = (key: MetricKey, width = 170, compact = false) => {
     const [, , color, pointsText = "[]"] = data[key] ?? ["—", "—", "#8C8C8C", "[]"]
+    const gradient = cachedAreaGradient(color)
     let points: number[] = []
     try { points = JSON.parse(pointsText) as number[] } catch {}
     return <HStack spacing={2} frame={{ width, height: compact ? 36 : 46 }}>
       {points.length > 1
-        ? <Chart frame={{ width: compact ? width - 10 : 150, height: compact ? 20 : 30 }} offset={{ x: compact ? 0 : -5, y: compact ? 0 : 3 }} chartXAxis="hidden" chartYAxis="hidden" chartLegend="hidden"><AreaChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: areaGradient(color) as any, interpolationMethod: "catmullRom" }))} /><LineChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: color as any, lineStyle: { lineWidth: 1.5 }, interpolationMethod: "catmullRom" }))} /></Chart>
+        ? <Chart frame={{ width: compact ? width - 10 : 150, height: compact ? 20 : 30 }} offset={{ x: compact ? 0 : -5, y: compact ? 0 : 3 }} chartXAxis="hidden" chartYAxis="hidden" chartLegend="hidden"><AreaChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: gradient as any, interpolationMethod: "catmullRom" }))} /><LineChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: color as any, lineStyle: { lineWidth: 1.5 }, interpolationMethod: "catmullRom" }))} /></Chart>
         : <Text foregroundStyle="#777" font={9}>采集中…</Text>}
     </HStack>
   }
-  return <VStack spacing={0} frame={{ width: 280, height: pipStyle.value === "bar" ? 29 : 112 }} background="black" onPipStart={() => {}} onPipStop={onStopped}>
+  return <VStack spacing={0} frame={{ width: 280, height: pipStyle.value === "bar" ? 29 : 112 }} background="black" onPipStop={onStopped}>
     {pipStyle.value === "bar"
       ? <HStack spacing={2} frame={{ width: 280, height: 36 }}>{cell(pip1.value, 50, true)}{cell(pip2.value, 50, true)}{cell(pip3.value, 50, true)}{cell(pip4.value, 50, true)}{curveCell(pip5.value, 64, true)}</HStack>
       : <><HStack spacing={5} frame={{ width: 280, height: 44 }}>{cell(pip1.value)}{cell(pip2.value)}{cell(pip3.value)}</HStack><HStack spacing={4} frame={{ width: 280, height: 44 }}>{cell(pip4.value)}{curveCell(pip5.value)}</HStack></>}
   </VStack>
 }
 function LiveDashboard({ result, samples, selectedMetric }: { result: { value: SensorReadResult }; samples: { value: Sample[] }; selectedMetric: { value: MetricKey } }) {
-  const sensor = (name: string) => result.value.sensors.find(item => item.name === name)
-  const cpuSensors = result.value.sensors.filter(item => item.kind === "temperature" && /pmu/i.test(item.name) && !/tcal/i.test(item.name) && item.value >= 0)
-  const cpuMax = cpuSensors.length ? Math.max(...cpuSensors.map(item => item.value)) : undefined
-  const batteryTemps = result.value.sensors.filter(s => s.kind === "temperature" && /battery|gas gauge/i.test(s.name))
-  const nandTemps = result.value.sensors.filter(s => s.kind === "temperature" && /nand/i.test(s.name))
-  const chargerIc = result.value.sensors.find(s => s.kind === "temperature" && /tq0d/i.test(s.name))
-  const batteryMax = batteryTemps.length ? Math.max(...batteryTemps.map(s => s.value)) : undefined
+  const sensorByName = new Map(result.value.sensors.map(item => [item.name, item]))
+  const sensor = (name: string) => sensorByName.get(name)
+  const usbCurrent = sensor("Charger IQ0u"), usbVoltage = sensor("Charger VQ0u")
+  const wirelessCurrent = sensor("Charger IQ1u"), wirelessVoltage = sensor("Charger VQ1u")
+  const batteryCurrent = sensor("Charger IQ0B")
+  const batteryVoltage = sensor("PMU VP0u") || sensor("Charger VQ0l")
+  const batteryTemps: Sensor[] = [], nandTemps: Sensor[] = []
+  let cpuMax: number | undefined, chargerIc: Sensor | undefined
+  for (const item of result.value.sensors) {
+    if (item.kind !== "temperature") continue
+    if (/pmu/i.test(item.name) && !/tcal/i.test(item.name) && item.value >= 0 && (cpuMax == null || item.value > cpuMax)) cpuMax = item.value
+    if (/battery|gas gauge/i.test(item.name)) batteryTemps.push(item)
+    if (/nand/i.test(item.name)) nandTemps.push(item)
+    if (/tq0d/i.test(item.name) && chargerIc == null) chargerIc = item
+  }
+  const batteryMax = batteryTemps.reduce<number | undefined>((max, item) => max == null || item.value > max ? item.value : max, undefined)
   const liveValues: Partial<Record<MetricKey, number>> = {
-    chargePower: sensor("Charger IQ0u") && sensor("Charger VQ0u") ? sensor("Charger IQ0u")!.value * sensor("Charger VQ0u")!.value : undefined,
-    batteryPower: sensor("Charger IQ0B") && (sensor("PMU VP0u") || sensor("Charger VQ0l")) ? sensor("Charger IQ0B")!.value * (sensor("PMU VP0u") || sensor("Charger VQ0l"))!.value : undefined,
-    batteryCurrent: sensor("Charger IQ0B")?.value,
+    chargePower: usbCurrent && usbVoltage ? usbCurrent.value * usbVoltage.value : undefined,
+    batteryPower: batteryCurrent && batteryVoltage ? batteryCurrent.value * batteryVoltage.value : undefined,
+    batteryCurrent: batteryCurrent?.value,
     cpuMax,
     cpuUsage: result.value.cpuUsage,
     networkRateTotal: (result.value.network?.uploadBps ?? 0) + (result.value.network?.downloadBps ?? 0)
   }
-  const metricCard = (title: string, value: string, color: string) => <VStack spacing={3} padding={{ horizontal: 5, vertical: 5 }} frame={{ maxWidth: "infinity", minHeight: 54 }} background="#23262D" clipShape={{ type: "rect", cornerRadius: 12 }}><Text foregroundStyle="#9BA3AE" font={9} bold lineLimit={1} minScaleFactor={0.75}>{title}</Text><Text foregroundStyle={color as any} font={12} fontWeight="bold" monospaced frame={{ maxWidth: "infinity" }} lineLimit={1} minScaleFactor={0.7}>{value}</Text></VStack>
+  const chartSamples = samples.value.filter(sample => sample.values[selectedMetric.value] != null)
+  const chartGradient = cachedAreaGradient(metricColors[selectedMetric.value])
+   const metricCard = (title: string, value: string, color: string) => <VStack spacing={3} padding={{ horizontal: 5, vertical: 5 }} frame={{ maxWidth: "infinity", minHeight: 54 }} background="#23262D" clipShape={{ type: "rect", cornerRadius: 12 }}><Text foregroundStyle="#9BA3AE" font={9} bold lineLimit={1} minScaleFactor={0.75}>{title}</Text><Text foregroundStyle={color as any} font={12} fontWeight="bold" monospaced frame={{ maxWidth: "infinity" }} lineLimit={1} minScaleFactor={0.7}>{value}</Text></VStack>
   return <>
     <Section header={<HStack spacing={8}><Text font={14} bold>实时曲线 · 最近 60 次采样</Text><Text font={14} bold>{result.value.elapsedMs == null ? "—" : `${result.value.elapsedMs} ms`}</Text></HStack>}>
       <VStack spacing={6} padding={2}>
@@ -392,16 +436,16 @@ function LiveDashboard({ result, samples, selectedMetric }: { result: { value: S
           <Text foregroundStyle={metricColors[selectedMetric.value] as any} font={14} bold monospaced>{liveValues[selectedMetric.value] == null ? "暂无读数" : `${selectedMetric.value === "networkRateTotal" ? networkRateText(liveValues[selectedMetric.value]) : `${liveValues[selectedMetric.value]!.toFixed(selectedMetric.value === "cpuUsage" || selectedMetric.value === "cpuMax" ? 1 : 2)}${selectedMetric.value === "cpuUsage" ? " %" : selectedMetric.value === "cpuMax" ? " °C" : selectedMetric.value === "batteryCurrent" ? " A" : " W"}`}`}</Text>
         </HStack>
         <VStack spacing={3} padding={7}>
-          {samples.value.filter(sample => sample.values[selectedMetric.value] != null).length > 1
-            ? <Chart frame={{ height: 82 }} chartXAxis="hidden" chartYAxis={{ gridLine: { stroke: { lineWidth: 0.5, dash: [3, 3] } }, tick: { length: 3 }, valueLabel: false }} chartLegend="hidden"><AreaChart marks={samples.value.flatMap(sample => sample.values[selectedMetric.value] == null ? [] : [{ label: sample.time, value: sample.values[selectedMetric.value]!, foregroundStyle: areaGradient(metricColors[selectedMetric.value]) as any, interpolationMethod: "catmullRom" }])} /><LineChart marks={samples.value.flatMap(sample => sample.values[selectedMetric.value] == null ? [] : [{ label: sample.time, value: sample.values[selectedMetric.value]!, foregroundStyle: metricColors[selectedMetric.value] as any, lineStyle: { lineWidth: 2 }, interpolationMethod: "catmullRom" }])} /></Chart>
+          {chartSamples.length > 1
+            ? <Chart frame={{ height: 82 }} chartXAxis="hidden" chartYAxis={{ gridLine: { stroke: { lineWidth: 0.5, dash: [3, 3] } }, tick: { length: 3 }, valueLabel: false }} chartLegend="hidden"><AreaChart marks={chartSamples.map(sample => ({ label: sample.time, value: sample.values[selectedMetric.value]!, foregroundStyle: chartGradient as any, interpolationMethod: "catmullRom" }))} /><LineChart marks={chartSamples.map(sample => ({ label: sample.time, value: sample.values[selectedMetric.value]!, foregroundStyle: metricColors[selectedMetric.value] as any, lineStyle: { lineWidth: 2 }, interpolationMethod: "catmullRom" }))} /></Chart>
             : <Text foregroundStyle="#858B95" font={11}>正在收集曲线数据…</Text>}
         </VStack>
       </VStack>
     </Section>
     <Section header={<Text font={14} bold>设备数据</Text>}><VStack spacing={6}>
       <HStack frame={{ height: 2 }} />
-      <HStack spacing={6}>{metricCard("USB 电流", sensor("Charger IQ0u") ? `${sensor("Charger IQ0u")!.value.toFixed(3)} A` : "—", "#FFD148")}{metricCard("USB 电压", sensor("Charger VQ0u") ? `${sensor("Charger VQ0u")!.value.toFixed(3)} V` : "—", "#66B8FF")}{metricCard("USB 功率", liveValues.chargePower == null ? "—" : `${liveValues.chargePower.toFixed(2)} W`, "#59E680")}{metricCard("无线输入", sensor("Charger IQ1u") && sensor("Charger VQ1u") ? `${(sensor("Charger IQ1u")!.value * sensor("Charger VQ1u")!.value).toFixed(2)} W` : "—", "#DB99FF")}</HStack>
-      <HStack spacing={6}>{metricCard("IOHID 电池电流", liveValues.batteryCurrent == null ? "—" : `${liveValues.batteryCurrent.toFixed(3)} A`, "#FFD148")}{metricCard("电池电压", sensor("PMU VP0u") ? `${sensor("PMU VP0u")!.value.toFixed(3)} V` : sensor("Charger VQ0l") ? `${sensor("Charger VQ0l")!.value.toFixed(3)} V` : "—", "#66B8FF")}{metricCard("电池功率", liveValues.batteryPower == null ? "—" : `${liveValues.batteryPower.toFixed(2)} W`, "#59E680")}{metricCard("电池最高温度", batteryMax == null ? "—" : `${batteryMax.toFixed(1)} °C`, "#FF9947")}</HStack>
+      <HStack spacing={6}>{metricCard("USB 电流", usbCurrent ? `${usbCurrent.value.toFixed(3)} A` : "—", "#FFD148")}{metricCard("USB 电压", usbVoltage ? `${usbVoltage.value.toFixed(3)} V` : "—", "#66B8FF")}{metricCard("USB 功率", liveValues.chargePower == null ? "—" : `${liveValues.chargePower.toFixed(2)} W`, "#59E680")}{metricCard("无线输入", wirelessCurrent && wirelessVoltage ? `${(wirelessCurrent.value * wirelessVoltage.value).toFixed(2)} W` : "—", "#DB99FF")}</HStack>
+      <HStack spacing={6}>{metricCard("IOHID 电池电流", liveValues.batteryCurrent == null ? "—" : `${liveValues.batteryCurrent.toFixed(3)} A`, "#FFD148")}{metricCard("电池电压", batteryVoltage ? `${batteryVoltage.value.toFixed(3)} V` : "—", "#66B8FF")}{metricCard("电池功率", liveValues.batteryPower == null ? "—" : `${liveValues.batteryPower.toFixed(2)} W`, "#59E680")}{metricCard("电池最高温度", batteryMax == null ? "—" : `${batteryMax.toFixed(1)} °C`, "#FF9947")}</HStack>
       <HStack spacing={6}>{metricCard("CPU 最高温度", cpuMax == null ? "—" : `${cpuMax.toFixed(1)} °C`, "#FF9947")}{metricCard("系统 CPU 使用率", result.value.cpuUsage == null ? "--" : `${result.value.cpuUsage.toFixed(1)} %`, "#59E680")}{metricCard("NAND", nandTemps.length ? `${Math.max(...nandTemps.map(s => s.value)).toFixed(1)} °C` : "—", "#DB99FF")}{metricCard("充电 IC", chargerIc ? `${chargerIc.value.toFixed(1)} °C` : "—", "#DB99FF")}</HStack>
 
        <HStack spacing={6}>{metricCard("总上传", networkBytesText(result.value.network?.uploadBytes), "#66B8FF")}{metricCard("上传速度", networkRateText(result.value.network?.uploadBps), "#66B8FF")}{metricCard("总下载", networkBytesText(result.value.network?.downloadBytes), "#59E680")}{metricCard("下载速度", networkRateText(result.value.network?.downloadBps), "#59E680")}</HStack>
@@ -453,8 +497,11 @@ function DevicePage() {
   useEffect(() => {
     let dead = false, timer: ReturnType<typeof setTimeout> | undefined
     let pipUpdateTimer: ReturnType<typeof setTimeout> | undefined
-    let busy = false, firstRead = true
+    let busy = false, firstRead = true, sampleCount = 0, lastPipText = ""
     const schedulePipUpdate = (text: string) => {
+      if (!firstRead && text === lastPipText) return
+      lastPipText = text
+      if (pipUpdateTimer) clearTimeout(pipUpdateTimer)
       const shouldStart = firstRead
       firstRead = false
       pipUpdateTimer = setTimeout(() => {
@@ -469,8 +516,10 @@ function DevicePage() {
       try {
         const readStartedAt = Date.now()
         const hasAccess = await ensureCActiveAccess()
+        sampleCount += 1
+        const sampleLightweightMetrics = sampleCount === 1 || sampleCount % 2 === 0
         const next: SensorReadResult = hasAccess
-          ? await Thread.runInBackground(readHIDSensors)
+          ? await Thread.runInBackground(() => readHIDSensors(sampleLightweightMetrics))
           : { sensors: [], error: "未获 cRuntime / FFI 授权，未调用传感器 API。" }
         const cpuSampleTime = Date.now()
         if (next.cpuUsage != null && Number.isFinite(next.cpuUsage)) {
@@ -481,15 +530,18 @@ function DevicePage() {
           lastValidCPUUsage = null
           next.cpuUsage = undefined
         }
-        next.network = sampleNetwork()
+        if (sampleLightweightMetrics || !networkStats) next.network = sampleNetwork()
+        else next.network = networkStats
         next.elapsedMs = Date.now() - readStartedAt
         if (!dead) {
           result.setValue(next)
-          const map = (name: string) => next.sensors.find(item => item.name === name)
+          const sensorByName = new Map(next.sensors.map(item => [item.name, item]))
+           const map = (name: string) => sensorByName.get(name)
           const temps = next.sensors.filter(item => item.kind === "temperature" && /pmu/i.test(item.name) && !/tcal/i.test(item.name) && item.value >= 0)
-          const v = map("PMU VP0u") || map("Charger VQ0l"), current = map("Charger IQ0B")
+          const usbCurrent = map("Charger IQ0u"), usbVoltage = map("Charger VQ0u")
+           const v = map("PMU VP0u") || map("Charger VQ0l"), current = map("Charger IQ0B")
           const point: Sample = { time: new Date(), values: {
-            chargePower: map("Charger IQ0u") && map("Charger VQ0u") ? map("Charger IQ0u")!.value * map("Charger VQ0u")!.value : undefined,
+            chargePower: usbCurrent && usbVoltage ? usbCurrent.value * usbVoltage.value : undefined,
             batteryPower: current && v ? current.value * v.value : undefined,
             batteryCurrent: current?.value,
             cpuMax: temps.length ? Math.max(...temps.map(item => item.value)) : undefined,
@@ -499,7 +551,7 @@ function DevicePage() {
           } }
           const nextSamples = [...samples.value, point].slice(-60)
           samples.setValue(nextSamples)
-          schedulePipUpdate(sensorSections(next, nextSamples).pip)
+          if (pipPresented.value || firstRead) schedulePipUpdate(sensorSections(next, nextSamples).pip)
         }
       } catch (e) {
         if (!dead) schedulePipUpdate(`读取失败\n${String(e)}`)
@@ -515,12 +567,15 @@ function DevicePage() {
       if (pipUpdateTimer) clearTimeout(pipUpdateTimer)
     }
   }, [])
-  useEffect(() => { savePageSettings({ pip1: pip1.value, pip2: pip2.value, pip3: pip3.value, pip4: pip4.value, pip5: pip5.value, selectedMetric: selectedMetric.value, refreshInterval: refreshInterval.value, pipStyle: pipStyle.value }) }, [pip1.value, pip2.value, pip3.value, pip4.value, pip5.value, selectedMetric.value, refreshInterval.value, pipStyle.value])
+  useEffect(() => {
+    const timer = setTimeout(() => savePageSettings({ pip1: pip1.value, pip2: pip2.value, pip3: pip3.value, pip4: pip4.value, pip5: pip5.value, selectedMetric: selectedMetric.value, refreshInterval: refreshInterval.value, pipStyle: pipStyle.value }), 250)
+    return () => clearTimeout(timer)
+  }, [pip1.value, pip2.value, pip3.value, pip4.value, pip5.value, selectedMetric.value, refreshInterval.value, pipStyle.value])
   const pipSettingsSection = <Section header={<Text font={14}>PiP 内容（上排 1–3，下排 4–5）</Text>}>
-    {[{ title: "位置 1", state: pip1 }, { title: "位置 2", state: pip2 }, { title: "位置 3", state: pip3 }, { title: "位置 4", state: pip4 }].map(({ title, state }) => <Button buttonStyle="plain" frame={{ maxWidth: "infinity", alignment: "leading" }} action={() => { void choosePipValue(title, state) }}><HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}><Text font={14}>{title}</Text><Text font={14} foregroundStyle="#8C8C8C">{pipValueOptions.find(option => option.key === state.value)?.label ?? "选择内容"}</Text></HStack></Button>)}
-    <Button buttonStyle="plain" frame={{ maxWidth: "infinity", alignment: "leading" }} action={() => { void choosePipCurve() }}><HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}><Text font={14}>位置 5（曲线）</Text><Text font={14} foregroundStyle="#8C8C8C">{metricNames[pip5.value]}曲线</Text></HStack></Button>
-    <Button buttonStyle="plain" frame={{ maxWidth: "infinity", alignment: "leading" }} action={() => { void chooseRefreshInterval() }}><HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}><Text font={14}>刷新时间</Text><Text font={14} foregroundStyle="#8C8C8C">{refreshInterval.value} ms</Text></HStack></Button>
-     <Button buttonStyle="plain" frame={{ maxWidth: "infinity", alignment: "leading" }} action={() => { void choosePipStyle() }}><HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }}><Text font={14}>PiP 样式</Text><Text font={14} foregroundStyle="#8C8C8C">{pipStyle.value === "bar" ? "条形" : "矩形"}</Text></HStack></Button>
+    {[{ title: "位置 1", state: pip1 }, { title: "位置 2", state: pip2 }, { title: "位置 3", state: pip3 }, { title: "位置 4", state: pip4 }].map(({ title, state }) => <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void choosePipValue(title, state) }}><Text font={14}>{title}</Text><Text font={14} foregroundStyle="#8C8C8C">{pipValueOptions.find(option => option.key === state.value)?.label ?? "选择内容"}</Text></HStack>)}
+    <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void choosePipCurve() }}><Text font={14}>位置 5（曲线）</Text><Text font={14} foregroundStyle="#8C8C8C">{metricNames[pip5.value]}曲线</Text></HStack>
+    <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void chooseRefreshInterval() }}><Text font={14}>刷新时间</Text><Text font={14} foregroundStyle="#8C8C8C">{refreshInterval.value} ms</Text></HStack>
+     <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void choosePipStyle() }}><Text font={14}>PiP 样式</Text><Text font={14} foregroundStyle="#8C8C8C">{pipStyle.value === "bar" ? "条形" : "矩形"}</Text></HStack>
   </Section>
   return <NavigationStack><List scrollDisabled={false} navigationTitle="设备状态" navigationBarTitleDisplayMode="inline" safeAreaInset={{ bottom: { spacing: 0, content: <HStack spacing={8} padding={{ horizontal: 12, vertical: 12 }}><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { closing.setValue(true); pipPresented.setValue(false); setTimeout(() => dismiss(), 40) }}><Text font={16} bold>关闭</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { void Script.minimize() }}><Text font={16} bold>最小化</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => pipPresented.setValue(!pipPresented.value)}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button></HStack> } }} pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} pipStyle={pipStyle} onStopped={() => { if (pipPresented.value && !closing.value) setTimeout(() => { if (pipPresented.value && !closing.value) pipPresented.setValue(true) }, 1000) }} /> }}>
     <LiveDashboard result={result} samples={samples} selectedMetric={selectedMetric} />

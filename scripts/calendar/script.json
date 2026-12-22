@@ -1,0 +1,36 @@
+{
+  "iconImage": null,
+  "permissions": [],
+  "color": "rgba(174, 109, 216,1)",
+  "name": "Calendar",
+  "localizedDescriptions": {
+    "de": "",
+    "it": "",
+    "fr": "",
+    "pt": "",
+    "en": "Calendar, holidays, lunar dates, and scheduling tools.",
+    "ja": "",
+    "zh": "日历、节假日、农历和日程工具。",
+    "es": "",
+    "ru": ""
+  },
+  "version": "2.3.0",
+  "description": "Calendar, holidays, lunar dates, and scheduling tools.",
+  "entry": "index.tsx",
+  "runInApp": false,
+  "intentInputTypes": [],
+  "author": {
+    "name": "Keywos",
+    "github": "Keywos"
+  },
+  "contributors": [],
+  "localizedNames": {
+    "zh": "日历",
+    "en": "日历"
+  },
+  "remoteResource": {
+    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/calendar",
+    "autoUpdateInterval": null
+  },
+  "icon": "7.calendar"
+}

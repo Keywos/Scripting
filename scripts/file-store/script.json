@@ -1,0 +1,42 @@
+{
+  "intentInputTypes": [
+    "URLs",
+    "FileURLs",
+    "Text",
+    "Images",
+    "Files"
+  ],
+  "icon": "folder.fill",
+  "version": "2.6.3",
+  "remoteResource": {
+    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/file-store",
+    "autoUpdateInterval": null
+  },
+  "permissions": [],
+  "name": "FileStore",
+  "localizedDescriptions": {
+    "en": "Browse, mount, and preview various file types.",
+    "zh": "浏览、挂载和预览多种文件类型。"
+  },
+  "runInApp": false,
+  "description": "Browse, mount, and preview various file types.",
+  "author": {
+    "name": "Keywos",
+    "github": "Keywos"
+  },
+  "iconImage": null,
+  "contributors": [],
+  "entry": "index.tsx",
+  "color": "rgba(0, 0, 0, 1.00)",
+  "localizedNames": {
+    "es": "",
+    "zh": "文件存储",
+    "it": "",
+    "ja": "",
+    "en": "文件存储",
+    "ru": "",
+    "fr": "",
+    "de": "",
+    "pt": ""
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "intentInputTypes": [],
+  "localizedNames": {
+    "zh": "健康",
+    "ja": "",
+    "pt": "",
+    "es": "",
+    "fr": "",
+    "en": "健康",
+    "it": "",
+    "de": "",
+    "ru": ""
+  },
+  "name": "Health",
+  "permissions": [],
+  "color": "rgba(238, 92, 98,1)",
+  "icon": "bolt.heart.fill",
+  "contributors": [],
+  "runInApp": false,
+  "description": "Display health metrics such as HRV.",
+  "version": "1.1.1",
+  "iconImage": null,
+  "entry": "index.tsx",
+  "localizedDescriptions": {
+    "zh": "展示 HRV 等健康状态数据。",
+    "en": "Display health metrics such as HRV."
+  },
+  "author": {
+    "name": "Keywos",
+    "github": "Keywos"
+  },
+  "remoteResource": {
+    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/health",
+    "autoUpdateInterval": null
+  }
+}

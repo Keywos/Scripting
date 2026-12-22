@@ -1,7 +1,6 @@
 {
   "remoteResource": {
-    "hash": "",
-    "url": "https:\/\/github.com\/Keywos\/Scripting\/tree\/main\/%E8%B4%A8%E6%84%9F%E7%85%A7%E7%89%87",
+    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/texture-photo",
     "autoUpdateInterval": null
   },
   "localizedNames": {
@@ -9,40 +8,36 @@
     "it": "",
     "fr": "",
     "es": "",
-    "zh": "",
-    "en": "",
+    "zh": "质感照片",
+    "en": "质感照片",
     "ja": "",
     "de": "",
     "ru": ""
   },
   "author": {
-    "email": null,
-    "homepage": "https:\/\/github.com\/Keywos",
-    "name": "Keywos"
+    "name": "Keywos",
+    "github": "Keywos"
   },
   "iconImage": null,
   "name": "质感照片",
   "icon": "photo.on.rectangle",
   "color": "rgba(102, 196, 235,1)",
-  "intentInputTypes": [
-  ],
+  "intentInputTypes": [],
   "version": "1.0.1",
   "localizedDescriptions": {
     "pt": "",
     "it": "",
     "fr": "",
     "es": "",
-    "zh": "",
-    "en": "",
+    "zh": "处理和生成具有质感的照片。",
+    "en": "Process and create textured photos.",
     "ja": "",
     "de": "",
     "ru": ""
   },
-  "permissions": null,
-  "description": null,
+  "permissions": [],
+  "description": "Process and create textured photos.",
   "runInApp": false,
   "entry": "index.tsx",
-  "contributors": [
-
-  ]
+  "contributors": []
 }

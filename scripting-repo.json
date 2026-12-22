@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "scripts": [
+    {
+      "slug": "battery-health",
+      "path": "scripts/battery-health",
+      "tags": [
+        "battery",
+        "health",
+        "diagnostics"
+      ]
+    },
+    {
+      "slug": "calendar",
+      "path": "scripts/calendar",
+      "tags": [
+        "calendar",
+        "holidays",
+        "lunar"
+      ]
+    },
+    {
+      "slug": "file-store",
+      "path": "scripts/file-store",
+      "tags": [
+        "files",
+        "browser",
+        "preview"
+      ]
+    },
+    {
+      "slug": "health",
+      "path": "scripts/health",
+      "tags": [
+        "health",
+        "hrv",
+        "healthkit"
+      ]
+    },
+    {
+      "slug": "power-x",
+      "path": "scripts/power-x",
+      "tags": [
+        "power",
+        "battery",
+        "sensors",
+        "network",
+        "monitor"
+      ]
+    },
+    {
+      "slug": "lan-file-transfer",
+      "path": "scripts/lan-file-transfer",
+      "tags": [
+        "network",
+        "files",
+        "transfer"
+      ]
+    },
+    {
+      "slug": "texture-photo",
+      "path": "scripts/texture-photo",
+      "tags": [
+        "photo",
+        "texture",
+        "image"
+      ]
+    }
+  ]
+}

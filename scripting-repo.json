@@ -21,7 +21,7 @@
     },
     {
       "slug": "file-store",
-      "path": "scripts/file-store",
+      "path": "scripts/FileStore",
       "tags": [
         "files",
         "browser",
@@ -39,7 +39,7 @@
     },
     {
       "slug": "power-x",
-      "path": "scripts/power-x",
+      "path": "scripts/Power-X",
       "tags": [
         "power",
         "battery",

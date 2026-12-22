@@ -9,7 +9,7 @@
   "icon": "folder.fill",
   "version": "2.6.3",
   "remoteResource": {
-    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/file-store",
+    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/FileStore",
     "autoUpdateInterval": null
   },
   "permissions": [],
@@ -30,10 +30,10 @@
   "color": "rgba(0, 0, 0, 1.00)",
   "localizedNames": {
     "es": "",
-    "zh": "文件存储",
+    "zh": "文件管理",
     "it": "",
     "ja": "",
-    "en": "文件存储",
+    "en": "文件管理",
     "ru": "",
     "fr": "",
     "de": "",

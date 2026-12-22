@@ -30,7 +30,7 @@
   "entry": "index.tsx",
   "name": "Power-X",
   "remoteResource": {
-    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/power-x",
+    "url": "https://github.com/Keywos/Scripting/tree/main/scripts/Power-X",
     "autoUpdateInterval": null
   },
   "description": "Monitor power, battery temperature, CPU, network, and live sensor data.",

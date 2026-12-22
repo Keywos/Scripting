@@ -763,7 +763,7 @@ function GeneralBrowser({
   externalCopiedPath?: string | null;
   onExternalCopy?: (path: string) => void;
   oppositeDirName?: string;
-  onCopyToOppositeDir?: (path: string) => void;
+  onCopyToOppositeDir?: (path: string, currentDir: string) => void;
   onDirChange?: (dir: string) => void;
   initialLoadDelay?: number;
   clipboardSyncTrigger?: number;
@@ -944,6 +944,12 @@ function GeneralBrowser({
   // const 声明避免函数参数可变性带来的不可预测行为
   const activeDirPath = isHomePage ? homeCurrentDir || defaultDir : dirPath || "";
   const activeNavPath = isHomePage ? activeHomeNavPath : outerNavPath;
+
+  // 复制到对方栏时，直接携带本栏当前实际目录，避免父组件的 onDirChange
+  // 尚未完成异步同步时使用上一次目录。
+  const handleCopyToOppositeDir = useCallback((path: string) => {
+    if (activeDirPath) onCopyToOppositeDir?.(path, activeDirPath);
+  }, [activeDirPath, onCopyToOppositeDir]);
 
   // Refs for stale-closure-safe access in effects（避免陈旧闭包）
   const activeDirPathRef = useRef(activeDirPath);
@@ -2851,7 +2857,7 @@ function GeneralBrowser({
                             onCopyPath={handleRowCopyPath}
                             isHighlighted={file.path === highlightedPath}
                             copyToDirTitle={oppositeDirName}
-                            onCopyToDir={onCopyToOppositeDir}
+                            onCopyToDir={handleCopyToOppositeDir}
                             dirPath={effectiveDropDir}
                             onDropCompleted={onDropCompleted}
                             onFolderCountChanged={applyFolderCountUpdate}
@@ -2907,7 +2913,7 @@ function GeneralBrowser({
                             onCopyPath={handleRowCopyPath}
                             isHighlighted={file.path === highlightedPath}
                             copyToDirTitle={oppositeDirName}
-                            onCopyToDir={onCopyToOppositeDir}
+                            onCopyToDir={handleCopyToOppositeDir}
                             dirPath={effectiveDropDir}
                             onDropCompleted={onDropCompleted}
                             onFolderCountChanged={applyFolderCountUpdate}

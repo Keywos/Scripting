@@ -42,24 +42,33 @@ const pipValueOptions: { key: PipValueKey; label: string }[] = [
   { key: "peakChargePower", label: "最近 60 次：充电功率最高" }, { key: "peakBatteryPower", label: "最近 60 次：电池功率最高" }, { key: "peakBatteryCurrent", label: "最近 60 次：电池电流最高" }, { key: "peakCpuMax", label: "最近 60 次：CPU 温度最高" }
 ]
 const pipValueKeys = pipValueOptions.map(option => option.key)
-const settingsPath = `${Script.directory}/user-settings.json`
+const settingsStorageKey = "pageSettings"
+const defaultPageSettings: PageSettings = { pip1: "usbCurrent", pip2: "usbVoltage", pip3: "usbPower", pip4: "batteryCurrentLive", pip5: "chargePower", selectedMetric: "chargePower", refreshInterval: 400, pipStyle: "rectangle" }
+function normalizePageSettings(parsed: any): PageSettings {
+  return {
+    pip1: pipValueKeys.includes(parsed?.pip1) ? parsed.pip1 : defaultPageSettings.pip1,
+    pip2: pipValueKeys.includes(parsed?.pip2) ? parsed.pip2 : defaultPageSettings.pip2,
+    pip3: pipValueKeys.includes(parsed?.pip3) ? parsed.pip3 : defaultPageSettings.pip3,
+    pip4: pipValueKeys.includes(parsed?.pip4) ? parsed.pip4 : defaultPageSettings.pip4,
+    pip5: metricKeys.includes(parsed?.pip5) ? parsed.pip5 : metricKeys.includes(parsed?.pipRow2) ? parsed.pipRow2 : defaultPageSettings.pip5,
+    selectedMetric: metricKeys.includes(parsed?.selectedMetric) ? parsed.selectedMetric : defaultPageSettings.selectedMetric,
+    refreshInterval: refreshIntervals.includes(parsed?.refreshInterval) ? parsed.refreshInterval : defaultPageSettings.refreshInterval,
+    pipStyle: parsed?.pipStyle === "bar" ? "bar" : defaultPageSettings.pipStyle
+  }
+}
 function loadPageSettings(): PageSettings {
   try {
-    const parsed = JSON.parse(FileManager.readAsStringSync(settingsPath))
-    return {
-      pip1: pipValueKeys.includes(parsed.pip1) ? parsed.pip1 : "usbCurrent",
-      pip2: pipValueKeys.includes(parsed.pip2) ? parsed.pip2 : "usbVoltage",
-      pip3: pipValueKeys.includes(parsed.pip3) ? parsed.pip3 : "usbPower",
-      pip4: pipValueKeys.includes(parsed.pip4) ? parsed.pip4 : "batteryCurrentLive",
-      pip5: metricKeys.includes(parsed.pip5) ? parsed.pip5 : metricKeys.includes(parsed.pipRow2) ? parsed.pipRow2 : "chargePower",
-      selectedMetric: metricKeys.includes(parsed.selectedMetric) ? parsed.selectedMetric : "chargePower",
-      refreshInterval: refreshIntervals.includes(parsed.refreshInterval) ? parsed.refreshInterval : 400,
-      pipStyle: parsed.pipStyle === "bar" ? "bar" : "rectangle"
-    }
-  } catch { return { pip1: "usbCurrent", pip2: "usbVoltage", pip3: "usbPower", pip4: "batteryCurrentLive", pip5: "chargePower", selectedMetric: "chargePower", refreshInterval: 400, pipStyle: "rectangle" } }
+    const stored = Storage.get<Partial<PageSettings>>(settingsStorageKey)
+    return stored ? normalizePageSettings(stored) : defaultPageSettings
+  } catch (error) {
+    console.log(`设置读取失败：${String(error)}`)
+    return defaultPageSettings
+  }
 }
 function savePageSettings(settings: PageSettings) {
-  try { FileManager.writeAsStringSync(settingsPath, JSON.stringify(settings)) } catch (error) { console.log(`设置保存失败：${String(error)}`) }
+  try {
+    if (!Storage.set(settingsStorageKey, settings)) console.log("设置保存失败：Storage.set 返回 false")
+  } catch (error) { console.log(`设置保存失败：${String(error)}`) }
 }
 let cRuntimeAccessGranted: boolean | null = null
 let pipSelectionDialogOpen = false

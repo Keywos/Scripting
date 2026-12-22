@@ -192,9 +192,8 @@ export function DualBrowserPage({
 
   // 把文件复制到右侧当前目录
   const handleCopyLeftToRight = useCallback(
-    async (filePath: string, currentDir: string) => {
-      const destinationDir = currentDir || rightDir
-      if (!destinationDir) {
+    async (filePath: string) => {
+      if (!rightDir) {
         await Dialog.alert({ title: "提示", message: "右侧尚未进入任何目录", buttonLabel: "确定" })
         return
       }
@@ -202,10 +201,10 @@ export function DualBrowserPage({
         const baseName = Path.basename(filePath)
         const ext = Path.extname(baseName)
         const nameBody = Path.basename(baseName, ext)
-        let destPath = Path.join(destinationDir, baseName)
+        let destPath = Path.join(rightDir, baseName)
         let counter = 1
         while (await FileManager.exists(destPath)) {
-          destPath = Path.join(destinationDir, `${nameBody}_${counter}${ext}`)
+          destPath = Path.join(rightDir, `${nameBody}_${counter}${ext}`)
           counter++
         }
         await FileManager.copyFile(filePath, destPath)
@@ -231,7 +230,7 @@ export function DualBrowserPage({
           ])
         }
         // 复制完成后刷新右侧并高亮新文件
-        invalidateDirectoryCache(destinationDir)
+        invalidateDirectoryCache(rightDir)
         setRightHighlightFile(Path.basename(destPath))
         setRightKey((k) => k + 1)
         // setTimeout(() => setRightHighlightFile(undefined), 3000)
@@ -247,9 +246,8 @@ export function DualBrowserPage({
 
   // 把文件复制到左侧当前目录
   const handleCopyRightToLeft = useCallback(
-    async (filePath: string, currentDir: string) => {
-      const destinationDir = currentDir || leftDir
-      if (!destinationDir) {
+    async (filePath: string) => {
+      if (!leftDir) {
         await Dialog.alert({ title: "提示", message: "左侧尚未进入任何目录", buttonLabel: "确定" })
         return
       }
@@ -257,10 +255,10 @@ export function DualBrowserPage({
         const baseName = Path.basename(filePath)
         const ext = Path.extname(baseName)
         const nameBody = Path.basename(baseName, ext)
-        let destPath = Path.join(destinationDir, baseName)
+        let destPath = Path.join(leftDir, baseName)
         let counter = 1
         while (await FileManager.exists(destPath)) {
-          destPath = Path.join(destinationDir, `${nameBody}_${counter}${ext}`)
+          destPath = Path.join(leftDir, `${nameBody}_${counter}${ext}`)
           counter++
         }
         await FileManager.copyFile(filePath, destPath)
@@ -286,7 +284,7 @@ export function DualBrowserPage({
           ])
         }
         // 复制完成后刷新左侧并高亮新文件
-        invalidateDirectoryCache(destinationDir)
+        invalidateDirectoryCache(leftDir)
         setLeftHighlightFile(Path.basename(destPath))
         setLeftKey((k) => k + 1)
         // setTimeout(() => setLeftHighlightFile(undefined), 3000)

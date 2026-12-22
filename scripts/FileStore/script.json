@@ -7,7 +7,7 @@
     "Files"
   ],
   "icon": "folder.fill",
-  "version": "2.6.4",
+  "version": "2.6.5",
   "remoteResource": {
     "url": "https://github.com/Keywos/Scripting/tree/main/scripts/FileStore",
     "autoUpdateInterval": null

@@ -14,12 +14,13 @@ type SensorReadResult = { sensors: Sensor[]; error?: string; elapsedMs?: number;
 type MetricKey = "chargePower" | "batteryPower" | "batteryCurrent" | "cpuMax" | "cpuUsage" | "networkRateTotal"
 type PipValueKey = "usbCurrent" | "usbVoltage" | "usbPower" | "wirelessPower" | "batteryCurrentLive" | "batteryVoltage" | "batteryPowerLive" | "batteryMax" | "cpuMaxLive" | "cpuUsageLive" | "nandMax" | "chargerIc" | "peakChargePower" | "peakBatteryPower" | "peakBatteryCurrent" | "peakCpuMax" | "networkUploadTotal" | "networkDownloadTotal" | "networkUploadRate" | "networkDownloadRate" | "networkCombinedRate"
 type PipStyle = "rectangle" | "bar"
-type PageSettings = { pip1: PipValueKey; pip2: PipValueKey; pip3: PipValueKey; pip4: PipValueKey; pip5: MetricKey; selectedMetric: MetricKey; refreshInterval: number; pipStyle: PipStyle }
+type PageSettings = { pip1: PipValueKey; pip2: PipValueKey; pip3: PipValueKey; pip4: PipValueKey; pip5: MetricKey; selectedMetric: MetricKey; refreshInterval: number; pipStyle: PipStyle; debug: boolean; pipStopDelayMs: number }
 type Sample = { time: Date; values: Partial<Record<MetricKey, number>> }
 const metricNames: Record<MetricKey, string> = { chargePower: "充电功率", batteryPower: "电池功率", batteryCurrent: "电池电流", cpuMax: "CPU 最高温度", cpuUsage: "CPU 使用率", networkRateTotal: "上下行总速率" }
 const metricColors: Record<MetricKey, string> = { chargePower: "#59E680", batteryPower: "#66B8FF", batteryCurrent: "#FFD148", cpuMax: "#FF9947", cpuUsage: "#A78BFA", networkRateTotal: "#4DD0E1" }
 const metricKeys: MetricKey[] = ["chargePower", "batteryPower", "batteryCurrent", "cpuMax", "cpuUsage", "networkRateTotal"]
 const refreshIntervals = [200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000]
+const pipStopDelayOptions = [{ ms: 2_000, label: "2 秒" }, { ms: 10_000, label: "10 秒" }, { ms: 30_000, label: "30 秒" }, { ms: 3_600_000, label: "1 小时" }, { ms: 10_800_000, label: "3 小时" }, { ms: 21_600_000, label: "6 小时" }, { ms: 43_200_000, label: "12 小时" }, { ms: 86_400_000, label: "24 小时" }]
 const networkUnits = ["B", "K", "M", "G", "T"]
 const areaGradient = (hex: string) => {
   const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16)
@@ -43,7 +44,7 @@ const pipValueOptions: { key: PipValueKey; label: string }[] = [
 ]
 const pipValueKeys = pipValueOptions.map(option => option.key)
 const settingsStorageKey = "pageSettings"
-const defaultPageSettings: PageSettings = { pip1: "usbCurrent", pip2: "usbVoltage", pip3: "usbPower", pip4: "batteryCurrentLive", pip5: "chargePower", selectedMetric: "chargePower", refreshInterval: 400, pipStyle: "rectangle" }
+const defaultPageSettings: PageSettings = { pip1: "usbCurrent", pip2: "usbVoltage", pip3: "usbPower", pip4: "batteryCurrentLive", pip5: "chargePower", selectedMetric: "chargePower", refreshInterval: 400, pipStyle: "rectangle", debug: false, pipStopDelayMs: 10_000 }
 function normalizePageSettings(parsed: any): PageSettings {
   return {
     pip1: pipValueKeys.includes(parsed?.pip1) ? parsed.pip1 : defaultPageSettings.pip1,
@@ -53,7 +54,9 @@ function normalizePageSettings(parsed: any): PageSettings {
     pip5: metricKeys.includes(parsed?.pip5) ? parsed.pip5 : metricKeys.includes(parsed?.pipRow2) ? parsed.pipRow2 : defaultPageSettings.pip5,
     selectedMetric: metricKeys.includes(parsed?.selectedMetric) ? parsed.selectedMetric : defaultPageSettings.selectedMetric,
     refreshInterval: refreshIntervals.includes(parsed?.refreshInterval) ? parsed.refreshInterval : defaultPageSettings.refreshInterval,
-    pipStyle: parsed?.pipStyle === "bar" ? "bar" : defaultPageSettings.pipStyle
+    pipStyle: parsed?.pipStyle === "bar" ? "bar" : defaultPageSettings.pipStyle,
+    debug: parsed?.debug === true,
+    pipStopDelayMs: pipStopDelayOptions.some(option => option.ms === parsed?.pipStopDelayMs) ? parsed.pipStopDelayMs : defaultPageSettings.pipStopDelayMs
   }
 }
 function loadPageSettings(): PageSettings {
@@ -79,6 +82,30 @@ let networkTotals = { upload: 0, download: 0 }
 let networkStats: NetworkStats | undefined
 let cachedPipValue = ""
 let cachedPipData: Record<string, [string, string, string, string?]> = {}
+let debugLogging = false
+function debugLog(message: string) {
+  if (debugLogging) console.log(message)
+}
+let pendingPipExitTimer: ReturnType<typeof setTimeout> | undefined
+let powerXStopBackgroundRefresh: (() => void) | undefined
+let powerXRestartBackgroundRefresh: (() => void) | undefined
+let powerXPipStopDelayMs = 10_000
+function cancelPendingPipExit() {
+  debugLog("[Power-X] cancel pending PiP exit")
+  if (pendingPipExitTimer) {
+    clearTimeout(pendingPipExitTimer)
+    pendingPipExitTimer = undefined
+  }
+}
+function schedulePendingPipExit(onExit: () => void, delayMs: number) {
+  debugLog(`[Power-X] schedule PiP exit in ${delayMs} ms`)
+  cancelPendingPipExit()
+  pendingPipExitTimer = setTimeout(() => {
+    pendingPipExitTimer = undefined
+    debugLog("[Power-X] PiP exit timer fired")
+    onExit()
+  }, delayMs)
+}
 
 // Build FFI wrappers once instead of reconstructing them on every 900 ms sample.
 const cfObject = defineHandle({ type: "pointer", release: "CFRelease", framework: "CoreFoundation" })
@@ -379,7 +406,7 @@ function sensorSections(result: SensorReadResult, history: Sample[] = []) {
   })
   return { charge, battery, chip, pip }
 }
-function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onStopped }: { value: { value: string }; pip1: { value: PipValueKey }; pip2: { value: PipValueKey }; pip3: { value: PipValueKey }; pip4: { value: PipValueKey }; pip5: { value: MetricKey }; pipStyle: { value: PipStyle }; onStopped: () => void }) {
+function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onPipStop }: { value: { value: string }; pip1: { value: PipValueKey }; pip2: { value: PipValueKey }; pip3: { value: PipValueKey }; pip4: { value: PipValueKey }; pip5: { value: MetricKey }; pipStyle: { value: PipStyle }; onPipStop: () => void }) {
   if (value.value !== cachedPipValue) {
     cachedPipValue = value.value
     try { cachedPipData = JSON.parse(value.value) as Record<string, [string, string, string, string?]> } catch { cachedPipData = {} }
@@ -403,7 +430,7 @@ function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onStopped }
         : <Text foregroundStyle="#777" font={9}>采集中…</Text>}
     </HStack>
   }
-  return <VStack spacing={0} frame={{ width: 280, height: pipStyle.value === "bar" ? 29 : 112 }} background="black" onPipStop={onStopped}>
+  return <VStack spacing={0} frame={{ width: 280, height: pipStyle.value === "bar" ? 29 : 112 }} background="black" onPipStop={onPipStop}>
     {pipStyle.value === "bar"
       ? <HStack spacing={2} frame={{ width: 280, height: 36 }}>{cell(pip1.value, 50, true)}{cell(pip2.value, 50, true)}{cell(pip3.value, 50, true)}{cell(pip4.value, 50, true)}{curveCell(pip5.value, 64, true)}</HStack>
       : <><HStack spacing={5} frame={{ width: 280, height: 44 }}>{cell(pip1.value)}{cell(pip2.value)}{cell(pip3.value)}</HStack><HStack spacing={4} frame={{ width: 280, height: 44 }}>{cell(pip4.value)}{curveCell(pip5.value)}</HStack></>}
@@ -474,6 +501,10 @@ function DevicePage() {
   const samples = useObservable<Sample[]>([])
   const refreshInterval = useObservable<number>(settings.refreshInterval)
   const pipStyle = useObservable<PipStyle>(settings.pipStyle)
+  const debug = useObservable(settings.debug)
+  const pipStopDelayMs = useObservable(settings.pipStopDelayMs)
+  powerXPipStopDelayMs = pipStopDelayMs.value
+  debugLogging = debug.value
   const choosePipValue = async (title: string, setting: { value: PipValueKey; setValue: (value: PipValueKey) => void }) => {
     pipSelectionDialogOpen = true
     try {
@@ -495,6 +526,17 @@ function DevicePage() {
       if (selected != null) refreshInterval.setValue(refreshIntervals[selected])
     } finally { pipSelectionDialogOpen = false }
   }
+  const choosePipStopDelay = async () => {
+    pipSelectionDialogOpen = true
+    try {
+      const selected = await Dialog.actionSheet({ title: "PiP 关闭后退出后台", actions: pipStopDelayOptions.map(option => ({ label: option.label })) })
+      if (selected != null) {
+        const delayMs = pipStopDelayOptions[selected].ms
+        powerXPipStopDelayMs = delayMs
+        pipStopDelayMs.setValue(delayMs)
+      }
+    } finally { pipSelectionDialogOpen = false }
+  }
   const choosePipStyle = async () => {
     pipSelectionDialogOpen = true
     try {
@@ -504,9 +546,34 @@ function DevicePage() {
     } finally { pipSelectionDialogOpen = false }
   }
   useEffect(() => {
-    let dead = false, timer: ReturnType<typeof setTimeout> | undefined
+    let dead = false, stopped = false, timer: ReturnType<typeof setTimeout> | undefined
     let pipUpdateTimer: ReturnType<typeof setTimeout> | undefined
     let busy = false, firstRead = true, sampleCount = 0, lastPipText = ""
+    const stop = () => {
+      debugLog(`[Power-X] stop requested: dead=${dead}, stopped=${stopped}, busy=${busy}`)
+      if (dead) return
+      dead = true
+      stopped = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (pipUpdateTimer) {
+        clearTimeout(pipUpdateTimer)
+        pipUpdateTimer = undefined
+      }
+      closing.setValue(true)
+      pipPresented.setValue(false)
+      dismiss()
+      setTimeout(() => Script.exit(), 300)
+    }
+    const restart = () => {
+      if (dead || !stopped) return
+      stopped = false
+      void refresh()
+    }
+    powerXStopBackgroundRefresh = stop
+    powerXRestartBackgroundRefresh = restart
     const schedulePipUpdate = (text: string) => {
       if (!firstRead && text === lastPipText) return
       lastPipText = text
@@ -520,7 +587,8 @@ function DevicePage() {
       }, 30)
     }
     const refresh = async () => {
-      if (dead || busy) return
+      if (dead || stopped || busy) return
+      debugLog(`[Power-X] refresh start: sample=${sampleCount + 1}`)
       busy = true
       try {
         const readStartedAt = Date.now()
@@ -566,27 +634,34 @@ function DevicePage() {
         if (!dead) schedulePipUpdate(`读取失败\n${String(e)}`)
       } finally {
         busy = false
-        if (!dead) timer = setTimeout(refresh, refreshInterval.value)
+        if (!dead && !stopped) timer = setTimeout(refresh, refreshInterval.value)
+        else debugLog(`[Power-X] refresh loop stopped: dead=${dead}, stopped=${stopped}`)
       }
     }
+    debugLog("[Power-X] refresh effect started")
     void refresh()
     return () => {
       dead = true
+      cancelPendingPipExit()
+      if (powerXStopBackgroundRefresh === stop) powerXStopBackgroundRefresh = undefined
+      if (powerXRestartBackgroundRefresh === restart) powerXRestartBackgroundRefresh = undefined
       if (timer) clearTimeout(timer)
       if (pipUpdateTimer) clearTimeout(pipUpdateTimer)
     }
   }, [])
   useEffect(() => {
-    const timer = setTimeout(() => savePageSettings({ pip1: pip1.value, pip2: pip2.value, pip3: pip3.value, pip4: pip4.value, pip5: pip5.value, selectedMetric: selectedMetric.value, refreshInterval: refreshInterval.value, pipStyle: pipStyle.value }), 250)
+    const timer = setTimeout(() => savePageSettings({ pip1: pip1.value, pip2: pip2.value, pip3: pip3.value, pip4: pip4.value, pip5: pip5.value, selectedMetric: selectedMetric.value, refreshInterval: refreshInterval.value, pipStyle: pipStyle.value, debug: debug.value, pipStopDelayMs: pipStopDelayMs.value }), 250)
     return () => clearTimeout(timer)
-  }, [pip1.value, pip2.value, pip3.value, pip4.value, pip5.value, selectedMetric.value, refreshInterval.value, pipStyle.value])
+  }, [pip1.value, pip2.value, pip3.value, pip4.value, pip5.value, selectedMetric.value, refreshInterval.value, pipStyle.value, debug.value, pipStopDelayMs.value])
   const pipSettingsSection = <Section header={<Text font={14}>PiP 内容（上排 1–3，下排 4–5）</Text>}>
     {[{ title: "位置 1", state: pip1 }, { title: "位置 2", state: pip2 }, { title: "位置 3", state: pip3 }, { title: "位置 4", state: pip4 }].map(({ title, state }) => <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void choosePipValue(title, state) }}><Text font={14}>{title}</Text><Text font={14} foregroundStyle="#8C8C8C">{pipValueOptions.find(option => option.key === state.value)?.label ?? "选择内容"}</Text></HStack>)}
     <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void choosePipCurve() }}><Text font={14}>位置 5（曲线）</Text><Text font={14} foregroundStyle="#8C8C8C">{metricNames[pip5.value]}曲线</Text></HStack>
     <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void chooseRefreshInterval() }}><Text font={14}>刷新时间</Text><Text font={14} foregroundStyle="#8C8C8C">{refreshInterval.value} ms</Text></HStack>
      <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void choosePipStyle() }}><Text font={14}>PiP 样式</Text><Text font={14} foregroundStyle="#8C8C8C">{pipStyle.value === "bar" ? "条形" : "矩形"}</Text></HStack>
+     <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => debug.setValue(!debug.value)}><Text font={14}>Debug 日志</Text><Text font={14} foregroundStyle="#8C8C8C">{debug.value ? "开" : "关"}</Text></HStack>
+     <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void choosePipStopDelay() }}><Text font={14}>PiP 关闭后退出后台</Text><Text font={14} foregroundStyle="#8C8C8C">{pipStopDelayOptions.find(option => option.ms === pipStopDelayMs.value)?.label ?? "10 秒"}</Text></HStack>
   </Section>
-  return <NavigationStack><List scrollDisabled={false} navigationTitle="设备状态" navigationBarTitleDisplayMode="inline" safeAreaInset={{ bottom: { spacing: 0, content: <HStack spacing={8} padding={{ horizontal: 12, vertical: 12 }}><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { closing.setValue(true); pipPresented.setValue(false); setTimeout(() => dismiss(), 40) }}><Text font={16} bold>关闭</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { void Script.minimize() }}><Text font={16} bold>最小化</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => pipPresented.setValue(!pipPresented.value)}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button></HStack> } }} pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} pipStyle={pipStyle} onStopped={() => { if (pipPresented.value && !closing.value) setTimeout(() => { if (pipPresented.value && !closing.value) pipPresented.setValue(true) }, 1000) }} /> }}>
+  return <NavigationStack><List scrollDisabled={false} navigationTitle="设备状态" navigationBarTitleDisplayMode="inline" safeAreaInset={{ bottom: { spacing: 0, content: <HStack spacing={8} padding={{ horizontal: 12, vertical: 12 }}><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { closing.setValue(true); pipPresented.setValue(false); setTimeout(() => dismiss(), 40) }}><Text font={16} bold>关闭</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { void Script.minimize() }}><Text font={16} bold>最小化</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { if (!pipPresented.value) { cancelPendingPipExit(); powerXRestartBackgroundRefresh?.() } pipPresented.setValue(!pipPresented.value) }}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button></HStack> } }} pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} pipStyle={pipStyle} onPipStop={() => { debugLog(`[Power-X] onPipStop: closing=${closing.value}`); if (!closing.value) { pipPresented.setValue(false); schedulePendingPipExit(() => powerXStopBackgroundRefresh?.(), powerXPipStopDelayMs) } }} /> }}>
     <LiveDashboard result={result} samples={samples} selectedMetric={selectedMetric} />
     {pipSettingsSection}
   </List></NavigationStack>

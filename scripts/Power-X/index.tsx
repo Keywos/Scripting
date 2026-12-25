@@ -10,12 +10,31 @@ function cFunction(name: string, signature: any): any {
 
 type Sensor = { name: string; kind: string; value: number }
 type NetworkStats = { uploadBytes: number; downloadBytes: number; uploadBps: number; downloadBps: number; error?: string }
-type SensorReadResult = { sensors: Sensor[]; error?: string; elapsedMs?: number; cpuUsage?: number; cpuUsageError?: string; network?: NetworkStats }
+type SensorReadResult = { sensors: Sensor[]; error?: string; elapsedMs?: number; cpuUsage?: number; cpuUsageError?: string; network?: NetworkStats; snapshot?: DerivedSnapshot }
 type MetricKey = "chargePower" | "batteryPower" | "batteryCurrent" | "cpuMax" | "cpuUsage" | "networkRateTotal"
 type PipValueKey = "usbCurrent" | "usbVoltage" | "usbPower" | "wirelessPower" | "batteryCurrentLive" | "batteryVoltage" | "batteryPowerLive" | "batteryMax" | "cpuMaxLive" | "cpuUsageLive" | "nandMax" | "chargerIc" | "peakChargePower" | "peakBatteryPower" | "peakBatteryCurrent" | "peakCpuMax" | "networkUploadTotal" | "networkDownloadTotal" | "networkUploadRate" | "networkDownloadRate" | "networkCombinedRate"
 type PipStyle = "rectangle" | "bar"
 type PageSettings = { pip1: PipValueKey; pip2: PipValueKey; pip3: PipValueKey; pip4: PipValueKey; pip5: MetricKey; selectedMetric: MetricKey; refreshInterval: number; pipStyle: PipStyle; debug: boolean; pipStopDelayMs: number }
 type Sample = { time: Date; values: Partial<Record<MetricKey, number>> }
+type DerivedSnapshot = { byName: Map<string, Sensor>; usbCurrent?: Sensor; usbVoltage?: Sensor; wirelessCurrent?: Sensor; wirelessVoltage?: Sensor; batteryCurrent?: Sensor; batteryVoltage?: Sensor; batteryTemps: Sensor[]; batteryTempTotal: number; nandTemps: Sensor[]; nandMax?: number; cpuMax?: number; batteryMax?: number; chargerIc?: Sensor; chargePower?: number; batteryPower?: number }
+function deriveSnapshot(result: SensorReadResult): DerivedSnapshot {
+  const byName = new Map<string, Sensor>()
+  const batteryTemps: Sensor[] = [], nandTemps: Sensor[] = []
+  let batteryTempTotal = 0, cpuMax: number | undefined, batteryMax: number | undefined, nandMax: number | undefined, chargerIc: Sensor | undefined
+  for (const item of result.sensors) {
+    byName.set(item.name, item)
+    if (item.kind !== "temperature") continue
+    if (/pmu/i.test(item.name) && !/tcal/i.test(item.name) && item.value >= 0 && (cpuMax == null || item.value > cpuMax)) cpuMax = item.value
+    if (/battery|gas gauge/i.test(item.name)) { batteryTemps.push(item); batteryTempTotal += item.value; if (batteryMax == null || item.value > batteryMax) batteryMax = item.value }
+    if (/nand/i.test(item.name)) { nandTemps.push(item); if (nandMax == null || item.value > nandMax) nandMax = item.value }
+    if (/tq0d/i.test(item.name)) chargerIc = item
+  }
+  const find = (name: string) => byName.get(name)
+  const usbCurrent = find("Charger IQ0u"), usbVoltage = find("Charger VQ0u")
+  const wirelessCurrent = find("Charger IQ1u"), wirelessVoltage = find("Charger VQ1u")
+  const batteryCurrent = find("Charger IQ0B"), batteryVoltage = find("PMU VP0u") || find("Charger VQ0l")
+  return { byName, usbCurrent, usbVoltage, wirelessCurrent, wirelessVoltage, batteryCurrent, batteryVoltage, batteryTemps, batteryTempTotal, nandTemps, nandMax, cpuMax, batteryMax, chargerIc, chargePower: usbCurrent && usbVoltage ? usbCurrent.value * usbVoltage.value : undefined, batteryPower: batteryCurrent && batteryVoltage ? batteryCurrent.value * batteryVoltage.value : undefined }
+}
 const metricNames: Record<MetricKey, string> = { chargePower: "充电功率", batteryPower: "电池功率", batteryCurrent: "电池电流", cpuMax: "CPU 最高温度", cpuUsage: "CPU 使用率", networkRateTotal: "上下行总速率" }
 const metricColors: Record<MetricKey, string> = { chargePower: "#59E680", batteryPower: "#66B8FF", batteryCurrent: "#FFD148", cpuMax: "#FF9947", cpuUsage: "#A78BFA", networkRateTotal: "#4DD0E1" }
 const metricKeys: MetricKey[] = ["chargePower", "batteryPower", "batteryCurrent", "cpuMax", "cpuUsage", "networkRateTotal"]
@@ -307,23 +326,22 @@ function readHIDSensors(includeCPU = true): SensorReadResult {
 
       const cpu = includeCPU ? readSystemCPUUsage() : {}
       const cpuFields = { cpuUsage: cpu.usage, cpuUsageError: cpu.error }
-      return readings.length
-        ? { sensors: readings, ...cpuFields }
-        : { sensors: [], error: "没有发现有效传感器读数。", ...cpuFields }
+      const base = readings.length ? { sensors: readings, ...cpuFields } : { sensors: [], error: "没有发现有效传感器读数。", ...cpuFields }
+      return { ...base, snapshot: deriveSnapshot(base) }
     } finally { client.dispose() }
   } catch (error) {
     return { sensors: [], error: `IOHID 读取失败：${String(error)}` }
   }
 }
 
-function sensorSections(result: SensorReadResult, history: Sample[] = []) {
+function sensorSections(result: SensorReadResult, history: Sample[] = [], selectedPipValues: PipValueKey[] = [], selectedCurves: MetricKey[] = []) {
   if (result.error) {
     const errorPip: Record<string, [string, string, string, string]> = Object.fromEntries([...pipValueKeys, ...metricKeys].map(key => [key, [String(key).toUpperCase(), "—", "#8C8C8C", "[]"]]))
     return { charge: result.error, battery: "读取失败", chip: "读取失败", pip: JSON.stringify(errorPip) }
   }
+  const snapshot = result.snapshot ?? deriveSnapshot(result)
   const sensors = result.sensors
-  const sensorByName = new Map(sensors.map(sensor => [sensor.name, sensor]))
-  const find = (name: string) => sensorByName.get(name)
+  const find = (name: string) => snapshot.byName.get(name)
   const fmt = (s: Sensor | undefined) => s ? `${s.value.toFixed(3)} ${s.kind === "current" ? "A" : "V"}` : "—"
   const line = (a: string, v: string, title: string) => { const c = find(a), voltage = find(v); return `${title}\n电流 ${fmt(c)}　电压 ${fmt(voltage)}${c && voltage ? `　${(c.value * voltage.value).toFixed(2)} W` : ""}` }
   const charge = [line("Charger IQ0u", "Charger VQ0u", `USB‑C 输入${result.elapsedMs == null ? "" : `  读取耗时　${result.elapsedMs} ms`}`), line("Charger IQ1u", "Charger VQ1u", "无线输入")].join("\n\n")
@@ -361,17 +379,17 @@ function sensorSections(result: SensorReadResult, history: Sample[] = []) {
   const recentHistory = history.slice(-60)
    const sparkHistory = recentHistory.slice(-32)
    const maxTempText = (group: Sensor[]) => group.length ? `${Math.max(...group.map(s => s.value)).toFixed(1)} °C` : "—"
-  const sparkline = (key: MetricKey) => JSON.stringify(sparkHistory.map(sample => sample.values[key]).filter((value): value is number => value != null && Number.isFinite(value)))
+  const sparkline = (key: MetricKey) => selectedCurves.includes(key) ? JSON.stringify(sparkHistory.map(sample => sample.values[key]).filter((value): value is number => value != null && Number.isFinite(value))) : "[]"
   const currentMetric = (key: MetricKey) => {
     const value = history.at(-1)?.values[key]
     return value == null ? "—" : key === "cpuUsage" ? `${value.toFixed(1)} %` : key === "networkRateTotal" ? networkPipRateText(value) : `${value.toFixed(key === "cpuMax" ? 1 : 2)}${key === "cpuMax" ? "°" : key === "batteryCurrent" ? "A" : "W"}`
   }
   const peaks: Partial<Record<MetricKey, number>> = {}
-  for (const sample of recentHistory) {
-    for (const key of ["chargePower", "batteryPower", "batteryCurrent", "cpuMax"] as const) {
-      const value = sample.values[key]
-      if (value != null && Number.isFinite(value) && (peaks[key] == null || value > peaks[key]!)) peaks[key] = value
-    }
+  const peakKeys = selectedPipValues.some(key => key.startsWith("peak"))
+    ? (["chargePower", "batteryPower", "batteryCurrent", "cpuMax"] as const) : []
+  for (const sample of recentHistory) for (const key of peakKeys) {
+    const value = sample.values[key]
+    if (value != null && Number.isFinite(value) && (peaks[key] == null || value > peaks[key]!)) peaks[key] = value
   }
   const metricText = (key: MetricKey, value: number | undefined) => value == null ? "—" : key === "cpuUsage" ? `${value.toFixed(1)} %` : key === "networkRateTotal" ? networkRateText(value) : `${value.toFixed(key === "cpuMax" ? 1 : 2)}${key === "cpuMax" ? " °C" : key === "batteryCurrent" ? " A" : " W"}`
   const usbCurrent = find("Charger IQ0u"), usbVoltage = find("Charger VQ0u"), wirelessCurrent = find("Charger IQ1u"), wirelessVoltage = find("Charger VQ1u")
@@ -437,25 +455,11 @@ function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onPipStop }
   </VStack>
 }
 function LiveDashboard({ result, samples, selectedMetric }: { result: { value: SensorReadResult }; samples: { value: Sample[] }; selectedMetric: { value: MetricKey } }) {
-  const sensorByName = new Map(result.value.sensors.map(item => [item.name, item]))
-  const sensor = (name: string) => sensorByName.get(name)
-  const usbCurrent = sensor("Charger IQ0u"), usbVoltage = sensor("Charger VQ0u")
-  const wirelessCurrent = sensor("Charger IQ1u"), wirelessVoltage = sensor("Charger VQ1u")
-  const batteryCurrent = sensor("Charger IQ0B")
-  const batteryVoltage = sensor("PMU VP0u") || sensor("Charger VQ0l")
-  const batteryTemps: Sensor[] = [], nandTemps: Sensor[] = []
-  let cpuMax: number | undefined, chargerIc: Sensor | undefined
-  for (const item of result.value.sensors) {
-    if (item.kind !== "temperature") continue
-    if (/pmu/i.test(item.name) && !/tcal/i.test(item.name) && item.value >= 0 && (cpuMax == null || item.value > cpuMax)) cpuMax = item.value
-    if (/battery|gas gauge/i.test(item.name)) batteryTemps.push(item)
-    if (/nand/i.test(item.name)) nandTemps.push(item)
-    if (/tq0d/i.test(item.name) && chargerIc == null) chargerIc = item
-  }
-  const batteryMax = batteryTemps.reduce<number | undefined>((max, item) => max == null || item.value > max ? item.value : max, undefined)
+  const snapshot = result.value.snapshot ?? deriveSnapshot(result.value)
+  const { usbCurrent, usbVoltage, wirelessCurrent, wirelessVoltage, batteryCurrent, batteryVoltage, batteryTemps, nandTemps, cpuMax, batteryMax, chargerIc } = snapshot
   const liveValues: Partial<Record<MetricKey, number>> = {
-    chargePower: usbCurrent && usbVoltage ? usbCurrent.value * usbVoltage.value : undefined,
-    batteryPower: batteryCurrent && batteryVoltage ? batteryCurrent.value * batteryVoltage.value : undefined,
+    chargePower: snapshot.chargePower,
+    batteryPower: snapshot.batteryPower,
     batteryCurrent: batteryCurrent?.value,
     cpuMax,
     cpuUsage: result.value.cpuUsage,
@@ -611,24 +615,20 @@ function DevicePage() {
         else next.network = networkStats
         next.elapsedMs = Date.now() - readStartedAt
         if (!dead) {
-          result.setValue(next)
-          const sensorByName = new Map(next.sensors.map(item => [item.name, item]))
-           const map = (name: string) => sensorByName.get(name)
-          const temps = next.sensors.filter(item => item.kind === "temperature" && /pmu/i.test(item.name) && !/tcal/i.test(item.name) && item.value >= 0)
-          const usbCurrent = map("Charger IQ0u"), usbVoltage = map("Charger VQ0u")
-           const v = map("PMU VP0u") || map("Charger VQ0l"), current = map("Charger IQ0B")
+          next.snapshot = next.snapshot ?? deriveSnapshot(next)
+          const snapshot = next.snapshot
           const point: Sample = { time: new Date(), values: {
-            chargePower: usbCurrent && usbVoltage ? usbCurrent.value * usbVoltage.value : undefined,
-            batteryPower: current && v ? current.value * v.value : undefined,
-            batteryCurrent: current?.value,
-            cpuMax: temps.length ? Math.max(...temps.map(item => item.value)) : undefined,
-             cpuUsage: next.cpuUsage,
-             networkRateTotal: (next.network?.uploadBps ?? 0) + (next.network?.downloadBps ?? 0),
-             
+            chargePower: snapshot.chargePower,
+            batteryPower: snapshot.batteryPower,
+            batteryCurrent: snapshot.batteryCurrent?.value,
+            cpuMax: snapshot.cpuMax,
+            cpuUsage: next.cpuUsage,
+            networkRateTotal: (next.network?.uploadBps ?? 0) + (next.network?.downloadBps ?? 0)
           } }
-          const nextSamples = [...samples.value, point].slice(-60)
+          const nextSamples = samples.value.length < 60 ? [...samples.value, point] : [...samples.value.slice(1), point]
+          result.setValue(next)
           samples.setValue(nextSamples)
-          if (pipPresented.value || firstRead) schedulePipUpdate(sensorSections(next, nextSamples).pip)
+          if (pipPresented.value || firstRead) schedulePipUpdate(sensorSections(next, nextSamples, [pip1.value, pip2.value, pip3.value, pip4.value], [pip5.value]).pip)
         }
       } catch (e) {
         if (!dead) schedulePipUpdate(`读取失败\n${String(e)}`)

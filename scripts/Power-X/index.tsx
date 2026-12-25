@@ -16,24 +16,28 @@ type PipValueKey = "usbCurrent" | "usbVoltage" | "usbPower" | "wirelessPower" | 
 type PipStyle = "rectangle" | "bar"
 type PageSettings = { pip1: PipValueKey; pip2: PipValueKey; pip3: PipValueKey; pip4: PipValueKey; pip5: MetricKey; selectedMetric: MetricKey; refreshInterval: number; pipStyle: PipStyle; debug: boolean; pipStopDelayMs: number }
 type Sample = { time: Date; values: Partial<Record<MetricKey, number>> }
-type DerivedSnapshot = { byName: Map<string, Sensor>; usbCurrent?: Sensor; usbVoltage?: Sensor; wirelessCurrent?: Sensor; wirelessVoltage?: Sensor; batteryCurrent?: Sensor; batteryVoltage?: Sensor; batteryTemps: Sensor[]; batteryTempTotal: number; nandTemps: Sensor[]; nandMax?: number; cpuMax?: number; batteryMax?: number; chargerIc?: Sensor; chargePower?: number; batteryPower?: number }
+type DerivedSnapshot = { usbCurrent?: Sensor; usbVoltage?: Sensor; wirelessCurrent?: Sensor; batteryCurrent?: Sensor; batteryVoltage?: Sensor; nandMax?: number; cpuMax?: number; batteryMax?: number; chargerIc?: Sensor; pipChargerIc?: Sensor; chargePower?: number; wirelessPower?: number; batteryPower?: number }
 function deriveSnapshot(result: SensorReadResult): DerivedSnapshot {
   const byName = new Map<string, Sensor>()
-  const batteryTemps: Sensor[] = [], nandTemps: Sensor[] = []
-  let batteryTempTotal = 0, cpuMax: number | undefined, batteryMax: number | undefined, nandMax: number | undefined, chargerIc: Sensor | undefined
+  let cpuMax: number | undefined, batteryMax: number | undefined, nandMax: number | undefined
+  let chargerIc: Sensor | undefined, pipChargerIc: Sensor | undefined
   for (const item of result.sensors) {
     byName.set(item.name, item)
     if (item.kind !== "temperature") continue
     if (/pmu/i.test(item.name) && !/tcal/i.test(item.name) && item.value >= 0 && (cpuMax == null || item.value > cpuMax)) cpuMax = item.value
-    if (/battery|gas gauge/i.test(item.name)) { batteryTemps.push(item); batteryTempTotal += item.value; if (batteryMax == null || item.value > batteryMax) batteryMax = item.value }
-    if (/nand/i.test(item.name)) { nandTemps.push(item); if (nandMax == null || item.value > nandMax) nandMax = item.value }
-    if (/tq0d/i.test(item.name)) chargerIc = item
+    if (/battery|gas gauge/i.test(item.name) && (batteryMax == null || item.value > batteryMax)) batteryMax = item.value
+    if (/nand/i.test(item.name) && (nandMax == null || item.value > nandMax)) nandMax = item.value
+    if (/tq0d/i.test(item.name)) { chargerIc ??= item; pipChargerIc = item }
   }
   const find = (name: string) => byName.get(name)
   const usbCurrent = find("Charger IQ0u"), usbVoltage = find("Charger VQ0u")
   const wirelessCurrent = find("Charger IQ1u"), wirelessVoltage = find("Charger VQ1u")
   const batteryCurrent = find("Charger IQ0B"), batteryVoltage = find("PMU VP0u") || find("Charger VQ0l")
-  return { byName, usbCurrent, usbVoltage, wirelessCurrent, wirelessVoltage, batteryCurrent, batteryVoltage, batteryTemps, batteryTempTotal, nandTemps, nandMax, cpuMax, batteryMax, chargerIc, chargePower: usbCurrent && usbVoltage ? usbCurrent.value * usbVoltage.value : undefined, batteryPower: batteryCurrent && batteryVoltage ? batteryCurrent.value * batteryVoltage.value : undefined }
+  return { usbCurrent, usbVoltage, wirelessCurrent, batteryCurrent, batteryVoltage, nandMax, cpuMax, batteryMax, chargerIc, pipChargerIc,
+    chargePower: usbCurrent && usbVoltage ? usbCurrent.value * usbVoltage.value : undefined,
+    wirelessPower: wirelessCurrent && wirelessVoltage ? wirelessCurrent.value * wirelessVoltage.value : undefined,
+    batteryPower: batteryCurrent && batteryVoltage ? batteryCurrent.value * batteryVoltage.value : undefined }
+
 }
 const metricNames: Record<MetricKey, string> = { chargePower: "充电功率", batteryPower: "电池功率", batteryCurrent: "电池电流", cpuMax: "CPU 最高温度", cpuUsage: "CPU 使用率", networkRateTotal: "上下行总速率" }
 const metricColors: Record<MetricKey, string> = { chargePower: "#59E680", batteryPower: "#66B8FF", batteryCurrent: "#FFD148", cpuMax: "#FF9947", cpuUsage: "#A78BFA", networkRateTotal: "#4DD0E1" }
@@ -100,7 +104,7 @@ let previousNetwork: { upload: number; download: number; time: number } | null =
 let networkTotals = { upload: 0, download: 0 }
 let networkStats: NetworkStats | undefined
 let cachedPipValue = ""
-let cachedPipData: Record<string, [string, string, string, string?]> = {}
+let cachedPipData: PipData = {}
 let debugLogging = false
 function debugLog(message: string) {
   if (debugLogging) console.log(message)
@@ -188,11 +192,16 @@ function readNetworkTotals(): { upload: number; download: number } {
         const index = readLE16(data, offset + 12)
         if (!interfaces.has(index)) {
           interfaces.add(index)
-          for (let i = 0; i < 16; i++) nameBuffer.write(i, 0)
           const returnedName = ifIndexToName(index, nameBuffer)
-          returnedName?.dispose()
           let name = ""
-          for (let i = 0; i < 16 && nameBuffer.read(i) !== 0; i++) name += String.fromCharCode(nameBuffer.read(i))
+          if (returnedName) {
+            returnedName.dispose()
+            for (let i = 0; i < 16; i++) {
+              const byte = nameBuffer.read(i)
+              if (byte === 0) break
+              name += String.fromCharCode(byte)
+            }
+          }
           if (name && !/^(lo|utun|ipsec|gif|stf|bridge|awdl|llw|p2p)/i.test(name)) {
             download += readLE64(data, offset + 96)
             upload += readLE64(data, offset + 104)
@@ -272,7 +281,51 @@ function readSystemCPUUsage(): { usage?: number; error?: string } {
   }
 }
 
-function readHIDSensors(includeCPU = true): SensorReadResult {
+function pipDemand(keys: PipValueKey[], curve: MetricKey) {
+  const history = new Set<MetricKey>([curve])
+  const names = new Set<string>()
+  const temperatures: RegExp[] = []
+  let cpu = curve === "cpuUsage", network = curve === "networkRateTotal"
+  let liveBattery = false, batteryVoltage = false
+  for (const key of new Set(keys)) {
+    switch (key) {
+      case "usbCurrent": names.add("Charger IQ0u"); break
+      case "usbVoltage": names.add("Charger VQ0u"); break
+      case "usbPower": names.add("Charger IQ0u").add("Charger VQ0u"); break
+      case "wirelessPower": names.add("Charger IQ1u").add("Charger VQ1u"); break
+      case "batteryCurrentLive": case "batteryPowerLive":
+        liveBattery = true
+        names.add("Charger IQ0B")
+        if (key === "batteryPowerLive") batteryVoltage = true
+        break
+      case "batteryVoltage": batteryVoltage = true; break
+      case "batteryMax": temperatures.push(/battery|gas gauge/i); break
+      case "nandMax": temperatures.push(/nand/i); break
+      case "chargerIc": temperatures.push(/tq0d/i); break
+      case "cpuUsageLive": cpu = true; break
+      case "peakChargePower": history.add("chargePower"); break
+      case "peakBatteryPower": history.add("batteryPower"); break
+      case "peakBatteryCurrent": history.add("batteryCurrent"); break
+      case "peakCpuMax": history.add("cpuMax"); break
+      case "cpuMaxLive": break
+      default: network = true
+    }
+  }
+  if (history.has("chargePower")) names.add("Charger IQ0u").add("Charger VQ0u")
+  if (history.has("batteryCurrent") || history.has("batteryPower")) names.add("Charger IQ0B")
+  if (batteryVoltage || history.has("batteryPower")) names.add("PMU VP0u")
+  const pmu = keys.includes("cpuMaxLive") || history.has("cpuMax")
+  const thermal = pmu || temperatures.length > 0
+  const temperatureKinds = temperatures.map(pattern => pattern.source).sort()
+  return { cpu, network, history, names, liveBattery, temperatureKinds, thermal, hid: thermal || names.size > 0,
+    matchTemperature: (name: string) => (pmu && /pmu/i.test(name) && !/tcal/i.test(name)) || temperatures.some(pattern => pattern.test(name)) }
+}
+type Demand = ReturnType<typeof pipDemand>
+function readHIDSensors(includeCPU: boolean, demand?: Demand): SensorReadResult {
+  if (demand && !demand.hid) {
+    const cpu = includeCPU ? readSystemCPUUsage() : {}
+    return { sensors: [], snapshot: {}, cpuUsage: cpu.usage, cpuUsageError: cpu.error }
+  }
   try {
     const client = createClient(null)
     if (!client) throw new Error("IOHIDEventSystemClientCreate returned null")
@@ -291,6 +344,22 @@ function readHIDSensors(includeCPU = true): SensorReadResult {
       const services = copyServices(client)
       if (services) {
         try {
+          // Keep indices, not borrowed service handles, for conditional dependencies.
+          const deferred: { index: number; name: string; kind: string }[] = []
+          let hasVoltage = false, rawCurrent: number | undefined, usb = 0, wireless = 0
+          const readEvent = (service: any, eventType: number, kind: string, name?: string) => {
+            const event = copyEvent(service, eventType, 0, 0)
+            if (!event) return
+            try {
+              const value = getFloat(event, eventType << 16)
+              if (!Number.isFinite(value)) return
+              if (name === "PMU VP0u") hasVoltage = true
+              else if (name === "Charger IQ0B") rawCurrent = value
+              else if (name === "Charger IQ0u") usb = value
+              else if (name === "Charger IQ1u") wireless = value
+              readings.push({ name: name ?? String(property(service, productKey) ?? kind), kind, value })
+            } finally { event.dispose() }
+          }
           const count = arrayCount(services)
           for (let i = 0; i < count; i++) {
             const service = arrayValue(services, i)
@@ -298,6 +367,7 @@ function readHIDSensors(includeCPU = true): SensorReadResult {
             try {
               const usagePage = Number(property(service, usagePageKey))
               if (usagePage !== 0xff08 && usagePage !== 0xff00) continue
+              if (demand && !(usagePage === 0xff00 ? demand.thermal : demand.names.size)) continue
               const usage = Number(property(service, usageKey))
               let eventType = 0
               let kind = ""
@@ -311,22 +381,31 @@ function readHIDSensors(includeCPU = true): SensorReadResult {
                 continue
               }
 
-              const event = copyEvent(service, eventType, 0, 0)
-              if (!event) continue
-              try {
-                const value = getFloat(event, eventType << 16)
-                if (!Number.isFinite(value)) continue
-                const rawName = property(service, productKey)
-                readings.push({ name: rawName == null ? kind : String(rawName), kind, value })
-              } finally { event.dispose() }
+              if (!demand) { readEvent(service, eventType, kind); continue }
+              const name = String(property(service, productKey) ?? kind)
+              if (kind === "temperature" ? demand.matchTemperature(name) : demand.names.has(name)) {
+                readEvent(service, eventType, kind, name)
+              } else if ((name === "Charger VQ0l" && demand.names.has("PMU VP0u")) ||
+                         (demand.liveBattery && (name === "Charger IQ0u" || name === "Charger IQ1u"))) {
+                deferred.push({ index: i, name, kind })
+              }
             } finally { service.dispose() }
+          }
+          if (deferred.length) {
+            const checkInputs = rawCurrent === 0 && usb <= 0 && wireless <= 0
+            for (const item of deferred) {
+              if (item.name === "Charger VQ0l" ? hasVoltage : !checkInputs) continue
+              const service = arrayValue(services, item.index)
+              if (!service) continue
+              try { readEvent(service, 25, item.kind, item.name) } finally { service.dispose() }
+            }
           }
         } finally { services.dispose() }
       }
 
       const cpu = includeCPU ? readSystemCPUUsage() : {}
       const cpuFields = { cpuUsage: cpu.usage, cpuUsageError: cpu.error }
-      const base = readings.length ? { sensors: readings, ...cpuFields } : { sensors: [], error: "没有发现有效传感器读数。", ...cpuFields }
+      const base = demand || readings.length ? { sensors: readings, ...cpuFields } : { sensors: [], error: "没有发现有效传感器读数。", ...cpuFields }
       return { ...base, snapshot: deriveSnapshot(base) }
     } finally { client.dispose() }
   } catch (error) {
@@ -334,100 +413,68 @@ function readHIDSensors(includeCPU = true): SensorReadResult {
   }
 }
 
-function sensorSections(result: SensorReadResult, history: Sample[] = [], selectedPipValues: PipValueKey[] = [], selectedCurves: MetricKey[] = []) {
+type PipData = Record<string, [string, string, string, number[]?]>
+function buildPipText(result: SensorReadResult, history: Sample[], keys: PipValueKey[], curve: MetricKey) {
+  const data: PipData = {}
   if (result.error) {
-    const errorPip: Record<string, [string, string, string, string]> = Object.fromEntries([...pipValueKeys, ...metricKeys].map(key => [key, [String(key).toUpperCase(), "—", "#8C8C8C", "[]"]]))
-    return { charge: result.error, battery: "读取失败", chip: "读取失败", pip: JSON.stringify(errorPip) }
+    for (const key of [...keys, curve]) data[key] = [key.toUpperCase(), "—", "#8C8C8C"]
+    return JSON.stringify(data)
   }
-  const snapshot = result.snapshot ?? deriveSnapshot(result)
-  const sensors = result.sensors
-  const find = (name: string) => snapshot.byName.get(name)
-  const fmt = (s: Sensor | undefined) => s ? `${s.value.toFixed(3)} ${s.kind === "current" ? "A" : "V"}` : "—"
-  const line = (a: string, v: string, title: string) => { const c = find(a), voltage = find(v); return `${title}\n电流 ${fmt(c)}　电压 ${fmt(voltage)}${c && voltage ? `　${(c.value * voltage.value).toFixed(2)} W` : ""}` }
-  const charge = [line("Charger IQ0u", "Charger VQ0u", `USB‑C 输入${result.elapsedMs == null ? "" : `  读取耗时　${result.elapsedMs} ms`}`), line("Charger IQ1u", "Charger VQ1u", "无线输入")].join("\n\n")
-  const temps: Sensor[] = [], pmuTemps: Sensor[] = [], nandTemps: Sensor[] = []
-  let batteryTempTotal = 0, batteryTempMaximum: number | undefined
-  let pmuMaximumValue: number | undefined, nandMaximumValue: number | undefined
-  let tq0dTemp: Sensor | undefined
-  for (const sensor of sensors) {
-    if (sensor.kind !== "temperature") continue
-    if (/battery|gas gauge/i.test(sensor.name)) {
-      temps.push(sensor)
-      batteryTempTotal += sensor.value
-      if (batteryTempMaximum == null || sensor.value > batteryTempMaximum) batteryTempMaximum = sensor.value
-    }
-    if (/pmu/i.test(sensor.name) && !/tcal/i.test(sensor.name) && sensor.value >= 0) {
-      pmuTemps.push(sensor)
-      if (pmuMaximumValue == null || sensor.value > pmuMaximumValue) pmuMaximumValue = sensor.value
-    }
-    if (/nand/i.test(sensor.name)) {
-      nandTemps.push(sensor)
-      if (nandMaximumValue == null || sensor.value > nandMaximumValue) nandMaximumValue = sensor.value
-    }
-    if (/tq0d/i.test(sensor.name)) tq0dTemp = sensor
-  }
-  const raw = find("Charger IQ0B"), voltage = find("PMU VP0u") || find("Charger VQ0l")
-  const active = (find("Charger IQ0u")?.value ?? 0) > 0 || (find("Charger IQ1u")?.value ?? 0) > 0
+  const s = result.snapshot ?? deriveSnapshot(result)
+  const { usbCurrent, usbVoltage, batteryVoltage: voltage, batteryCurrent: raw } = s
+  const active = (usbCurrent?.value ?? 0) > 0 || (s.wirelessCurrent?.value ?? 0) > 0
   const current = !active && raw?.value === 0 ? undefined : raw
-  const currentText = current ? fmt(current) : "--"
-  const power = current && voltage ? `${(current.value * voltage.value).toFixed(2)} W` : "--"
-  const batterySummary = temps.length ? `平均温度 ${(batteryTempTotal / temps.length).toFixed(1)} °C\n最高温度 ${batteryTempMaximum!.toFixed(1)} °C` : "平均温度 —\n最高温度 —"
-  const battery = `${batterySummary}\n\n电压 ${fmt(voltage)}\nIOHID 电流 ${currentText}\n功率 ${power}`
-  const pmuMaximum = pmuMaximumValue == null ? "—" : `${pmuMaximumValue.toFixed(1)} °C`
-  const pmuSummary = `PMU 最高 ${pmuMaximum}`
-  const chip = `${pmuSummary}\nNAND ${nandMaximumValue == null ? "—" : `${nandMaximumValue.toFixed(1)} °C`}\n充电芯片 TQ0D ${tq0dTemp ? `${tq0dTemp.value.toFixed(1)} °C` : "—"}`
-  const recentHistory = history.slice(-60)
-   const sparkHistory = recentHistory.slice(-32)
-   const maxTempText = (group: Sensor[]) => group.length ? `${Math.max(...group.map(s => s.value)).toFixed(1)} °C` : "—"
-  const sparkline = (key: MetricKey) => selectedCurves.includes(key) ? JSON.stringify(sparkHistory.map(sample => sample.values[key]).filter((value): value is number => value != null && Number.isFinite(value))) : "[]"
-  const currentMetric = (key: MetricKey) => {
-    const value = history.at(-1)?.values[key]
-    return value == null ? "—" : key === "cpuUsage" ? `${value.toFixed(1)} %` : key === "networkRateTotal" ? networkPipRateText(value) : `${value.toFixed(key === "cpuMax" ? 1 : 2)}${key === "cpuMax" ? "°" : key === "batteryCurrent" ? "A" : "W"}`
-  }
-  const peaks: Partial<Record<MetricKey, number>> = {}
-  const peakKeys = selectedPipValues.some(key => key.startsWith("peak"))
-    ? (["chargePower", "batteryPower", "batteryCurrent", "cpuMax"] as const) : []
-  for (const sample of recentHistory) for (const key of peakKeys) {
-    const value = sample.values[key]
-    if (value != null && Number.isFinite(value) && (peaks[key] == null || value > peaks[key]!)) peaks[key] = value
+  const fmt = (sensor?: Sensor) => sensor ? `${sensor.value.toFixed(3)} ${sensor.kind === "current" ? "A" : "V"}` : "—"
+  const temperature = (value?: number) => value == null ? "—" : `${value.toFixed(1)} °C`
+  const watts = (value?: number) => value == null ? "—" : `${value.toFixed(2)} W`
+  const peak = (key: MetricKey) => {
+    let max: number | undefined
+    for (let i = Math.max(0, history.length - 60); i < history.length; i++) {
+      const value = history[i].values[key]
+      if (value != null && Number.isFinite(value) && (max == null || value > max)) max = value
+    }
+    return max
   }
   const metricText = (key: MetricKey, value: number | undefined) => value == null ? "—" : key === "cpuUsage" ? `${value.toFixed(1)} %` : key === "networkRateTotal" ? networkRateText(value) : `${value.toFixed(key === "cpuMax" ? 1 : 2)}${key === "cpuMax" ? " °C" : key === "batteryCurrent" ? " A" : " W"}`
-  const usbCurrent = find("Charger IQ0u"), usbVoltage = find("Charger VQ0u"), wirelessCurrent = find("Charger IQ1u"), wirelessVoltage = find("Charger VQ1u")
-  const pip = JSON.stringify({
-    usbCurrent: ["USB CURRENT", fmt(usbCurrent), "#FFD148"],
-    usbVoltage: ["USB VOLTAGE", fmt(usbVoltage), "#66B8FF"],
-    usbPower: ["USB POWER", usbCurrent && usbVoltage ? `${(usbCurrent.value * usbVoltage.value).toFixed(2)} W` : "—", "#59E680"],
-    wirelessPower: ["WIRELESS", wirelessCurrent && wirelessVoltage ? `${(wirelessCurrent.value * wirelessVoltage.value).toFixed(2)} W` : "—", "#DB99FF"],
-    batteryCurrentLive: ["BATTERY CURRENT", currentText, "#FFD148"],
-    batteryVoltage: ["BAT VOLT", fmt(voltage), "#66B8FF"],
-    batteryPowerLive: ["BATTERY POWER", power, "#59E680"],
-    batteryMax: ["BATTERY MAX", maxTempText(temps), "#66E6E6"],
-    cpuMaxLive: ["CPU MAX", pmuMaximum, "#FF9947"],
-    cpuUsageLive: ["CPU USE", result.cpuUsage == null ? "--" : `${result.cpuUsage.toFixed(1)} %`, "#59E680"],
-    networkUploadTotal: ["NET UP TOTAL", networkBytesText(result.network?.uploadBytes), "#66B8FF"],
-    networkDownloadTotal: ["NET DOWN TOTAL", networkBytesText(result.network?.downloadBytes), "#59E680"],
-    networkUploadRate: ["NET UP/s", networkPipRateText(result.network?.uploadBps), "#66B8FF"],
-    networkDownloadRate: ["NET DOWN/s", networkPipRateText(result.network?.downloadBps), "#59E680"],
-    networkCombinedRate: ["NET TOTAL/s", networkPipRateText((result.network?.uploadBps ?? 0) + (result.network?.downloadBps ?? 0)), "#4DD0E1"],
-    nandMax: ["NAND MAX", maxTempText(nandTemps), "#DB99FF"],
-    chargerIc: ["CHARGER IC", tq0dTemp ? `${tq0dTemp.value.toFixed(1)} °C` : "—", "#DB99FF"],
-    peakChargePower: ["CHARGE MAX", metricText("chargePower", peaks.chargePower), metricColors.chargePower],
-    peakBatteryPower: ["BATTERY MAX", metricText("batteryPower", peaks.batteryPower), metricColors.batteryPower],
-    peakBatteryCurrent: ["CURRENT MAX", metricText("batteryCurrent", peaks.batteryCurrent), metricColors.batteryCurrent],
-    peakCpuMax: ["CPU MAX", metricText("cpuMax", peaks.cpuMax), metricColors.cpuMax],
-    chargePower: ["CHARGE", currentMetric("chargePower"), metricColors.chargePower, sparkline("chargePower")],
-    batteryPower: ["BATTERY", currentMetric("batteryPower"), metricColors.batteryPower, sparkline("batteryPower")],
-    batteryCurrent: ["BATTERY", currentMetric("batteryCurrent"), metricColors.batteryCurrent, sparkline("batteryCurrent")],
-    cpuMax: ["CPU TEMP", currentMetric("cpuMax"), metricColors.cpuMax, sparkline("cpuMax")],
-    cpuUsage: ["CPU USE", currentMetric("cpuUsage"), metricColors.cpuUsage, sparkline("cpuUsage")],
-    networkRateTotal: ["NET TOTAL/s", currentMetric("networkRateTotal"), metricColors.networkRateTotal, sparkline("networkRateTotal")]
-  })
-  return { charge, battery, chip, pip }
+  const cell = (key: PipValueKey): PipData[string] => {
+    switch (key) {
+      case "usbCurrent": return ["USB CURRENT", fmt(usbCurrent), "#FFD148"]
+      case "usbVoltage": return ["USB VOLTAGE", fmt(usbVoltage), "#66B8FF"]
+      case "usbPower": return ["USB POWER", watts(s.chargePower), "#59E680"]
+      case "wirelessPower": return ["WIRELESS", watts(s.wirelessPower), "#DB99FF"]
+      case "batteryCurrentLive": return ["BATTERY CURRENT", current ? fmt(current) : "--", "#FFD148"]
+      case "batteryVoltage": return ["BAT VOLT", fmt(voltage), "#66B8FF"]
+      case "batteryPowerLive": return ["BATTERY POWER", current && s.batteryPower != null ? watts(s.batteryPower) : "--", "#59E680"]
+      case "batteryMax": return ["BATTERY MAX", temperature(s.batteryMax), "#66E6E6"]
+      case "cpuMaxLive": return ["CPU MAX", temperature(s.cpuMax), "#FF9947"]
+      case "cpuUsageLive": return ["CPU USE", result.cpuUsage == null ? "--" : `${result.cpuUsage.toFixed(1)} %`, "#59E680"]
+      case "networkUploadTotal": return ["NET UP TOTAL", networkBytesText(result.network?.uploadBytes), "#66B8FF"]
+      case "networkDownloadTotal": return ["NET DOWN TOTAL", networkBytesText(result.network?.downloadBytes), "#59E680"]
+      case "networkUploadRate": return ["NET UP/s", networkPipRateText(result.network?.uploadBps), "#66B8FF"]
+      case "networkDownloadRate": return ["NET DOWN/s", networkPipRateText(result.network?.downloadBps), "#59E680"]
+      case "networkCombinedRate": return ["NET TOTAL/s", networkPipRateText((result.network?.uploadBps ?? 0) + (result.network?.downloadBps ?? 0)), "#4DD0E1"]
+      case "nandMax": return ["NAND MAX", temperature(s.nandMax), "#DB99FF"]
+      case "chargerIc": return ["CHARGER IC", temperature(s.pipChargerIc?.value), "#DB99FF"]
+      case "peakChargePower": return ["CHARGE MAX", metricText("chargePower", peak("chargePower")), metricColors.chargePower]
+      case "peakBatteryPower": return ["BATTERY MAX", metricText("batteryPower", peak("batteryPower")), metricColors.batteryPower]
+      case "peakBatteryCurrent": return ["CURRENT MAX", metricText("batteryCurrent", peak("batteryCurrent")), metricColors.batteryCurrent]
+      case "peakCpuMax": return ["CPU MAX", metricText("cpuMax", peak("cpuMax")), metricColors.cpuMax]
+    }
+  }
+  for (const key of keys) data[key] ??= cell(key)
+  const points: number[] = []
+  for (let i = Math.max(0, history.length - 32); i < history.length; i++) {
+    const value = history[i].values[curve]
+    if (value != null && Number.isFinite(value)) points.push(value)
+  }
+  // The graph only consumes the color and points.
+  data[curve] = ["", "", metricColors[curve], points]
+  return JSON.stringify(data)
 }
 function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onPipStop }: { value: { value: string }; pip1: { value: PipValueKey }; pip2: { value: PipValueKey }; pip3: { value: PipValueKey }; pip4: { value: PipValueKey }; pip5: { value: MetricKey }; pipStyle: { value: PipStyle }; onPipStop: () => void }) {
   if (value.value !== cachedPipValue) {
     cachedPipValue = value.value
-    try { cachedPipData = JSON.parse(value.value) as Record<string, [string, string, string, string?]> } catch { cachedPipData = {} }
+    try { cachedPipData = JSON.parse(value.value) as PipData } catch { cachedPipData = {} }
   }
   const data = cachedPipData
   const cell = (key: PipValueKey, width = 86, compact = false) => {
@@ -438,10 +485,9 @@ function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onPipStop }
     </VStack>
   }
   const curveCell = (key: MetricKey, width = 170, compact = false) => {
-    const [, , color, pointsText = "[]"] = data[key] ?? ["—", "—", "#8C8C8C", "[]"]
+    const color = data[key]?.[2] ?? "#8C8C8C"
+    const points = data[key]?.[3] ?? []
     const gradient = cachedAreaGradient(color)
-    let points: number[] = []
-    try { points = JSON.parse(pointsText) as number[] } catch {}
     return <HStack spacing={2} frame={{ width, height: compact ? 36 : 46 }}>
       {points.length > 1
         ? <Chart frame={{ width: compact ? width - 10 : 150, height: compact ? 20 : 30 }} offset={{ x: compact ? 0 : -5, y: compact ? 0 : 3 }} chartXAxis="hidden" chartYAxis="hidden" chartLegend="hidden"><AreaChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: gradient as any, interpolationMethod: "catmullRom" }))} /><LineChart marks={points.map((point, index) => ({ label: String(index), value: point, foregroundStyle: color as any, lineStyle: { lineWidth: 1.5 }, interpolationMethod: "catmullRom" }))} /></Chart>
@@ -456,7 +502,7 @@ function BatteryPip({ value, pip1, pip2, pip3, pip4, pip5, pipStyle, onPipStop }
 }
 function LiveDashboard({ result, samples, selectedMetric }: { result: { value: SensorReadResult }; samples: { value: Sample[] }; selectedMetric: { value: MetricKey } }) {
   const snapshot = result.value.snapshot ?? deriveSnapshot(result.value)
-  const { usbCurrent, usbVoltage, wirelessCurrent, wirelessVoltage, batteryCurrent, batteryVoltage, batteryTemps, nandTemps, cpuMax, batteryMax, chargerIc } = snapshot
+  const { usbCurrent, usbVoltage, wirelessPower, batteryCurrent, batteryVoltage, nandMax, cpuMax, batteryMax, chargerIc } = snapshot
   const liveValues: Partial<Record<MetricKey, number>> = {
     chargePower: snapshot.chargePower,
     batteryPower: snapshot.batteryPower,
@@ -484,9 +530,9 @@ function LiveDashboard({ result, samples, selectedMetric }: { result: { value: S
     </Section>
     <Section header={<Text font={14} bold>设备数据</Text>}><VStack spacing={6}>
       <HStack frame={{ height: 2 }} />
-      <HStack spacing={6}>{metricCard("USB 电流", usbCurrent ? `${usbCurrent.value.toFixed(3)} A` : "—", "#FFD148")}{metricCard("USB 电压", usbVoltage ? `${usbVoltage.value.toFixed(3)} V` : "—", "#66B8FF")}{metricCard("USB 功率", liveValues.chargePower == null ? "—" : `${liveValues.chargePower.toFixed(2)} W`, "#59E680")}{metricCard("无线输入", wirelessCurrent && wirelessVoltage ? `${(wirelessCurrent.value * wirelessVoltage.value).toFixed(2)} W` : "—", "#DB99FF")}</HStack>
+      <HStack spacing={6}>{metricCard("USB 电流", usbCurrent ? `${usbCurrent.value.toFixed(3)} A` : "—", "#FFD148")}{metricCard("USB 电压", usbVoltage ? `${usbVoltage.value.toFixed(3)} V` : "—", "#66B8FF")}{metricCard("USB 功率", liveValues.chargePower == null ? "—" : `${liveValues.chargePower.toFixed(2)} W`, "#59E680")}{metricCard("无线输入", wirelessPower != null ? `${wirelessPower.toFixed(2)} W` : "—", "#DB99FF")}</HStack>
       <HStack spacing={6}>{metricCard("IOHID 电池电流", liveValues.batteryCurrent == null ? "—" : `${liveValues.batteryCurrent.toFixed(3)} A`, "#FFD148")}{metricCard("电池电压", batteryVoltage ? `${batteryVoltage.value.toFixed(3)} V` : "—", "#66B8FF")}{metricCard("电池功率", liveValues.batteryPower == null ? "—" : `${liveValues.batteryPower.toFixed(2)} W`, "#59E680")}{metricCard("电池最高温度", batteryMax == null ? "—" : `${batteryMax.toFixed(1)} °C`, "#FF9947")}</HStack>
-      <HStack spacing={6}>{metricCard("CPU 最高温度", cpuMax == null ? "—" : `${cpuMax.toFixed(1)} °C`, "#FF9947")}{metricCard("系统 CPU 使用率", result.value.cpuUsage == null ? "--" : `${result.value.cpuUsage.toFixed(1)} %`, "#59E680")}{metricCard("NAND", nandTemps.length ? `${Math.max(...nandTemps.map(s => s.value)).toFixed(1)} °C` : "—", "#DB99FF")}{metricCard("充电 IC", chargerIc ? `${chargerIc.value.toFixed(1)} °C` : "—", "#DB99FF")}</HStack>
+      <HStack spacing={6}>{metricCard("CPU 最高温度", cpuMax == null ? "—" : `${cpuMax.toFixed(1)} °C`, "#FF9947")}{metricCard("系统 CPU 使用率", result.value.cpuUsage == null ? "--" : `${result.value.cpuUsage.toFixed(1)} %`, "#59E680")}{metricCard("NAND", nandMax != null ? `${nandMax.toFixed(1)} °C` : "—", "#DB99FF")}{metricCard("充电 IC", chargerIc ? `${chargerIc.value.toFixed(1)} °C` : "—", "#DB99FF")}</HStack>
 
        <HStack spacing={6}>{metricCard("总上传", networkBytesText(result.value.network?.uploadBytes), "#66B8FF")}{metricCard("上传速度", networkRateText(result.value.network?.uploadBps), "#66B8FF")}{metricCard("总下载", networkBytesText(result.value.network?.downloadBytes), "#59E680")}{metricCard("下载速度", networkRateText(result.value.network?.downloadBps), "#59E680")}</HStack>
        {result.value.network?.error ? <Text foregroundStyle="#FF9947" font={10}>{`网络统计不可用：${result.value.network.error}`}</Text> : null}
@@ -509,26 +555,31 @@ function DevicePage() {
   const pipStopDelayMs = useObservable(settings.pipStopDelayMs)
   powerXPipStopDelayMs = pipStopDelayMs.value
   debugLogging = debug.value
+  const publishLatestPip = (latest = result.value, history = samples.value) => {
+    if (pipSelectionDialogOpen || closing.value || !history.length) return
+    const text = buildPipText(latest, history, [pip1.value, pip2.value, pip3.value, pip4.value], pip5.value)
+    if (text !== pipText.value) pipText.setValue(text)
+  }
   const choosePipValue = async (title: string, setting: { value: PipValueKey; setValue: (value: PipValueKey) => void }) => {
     pipSelectionDialogOpen = true
     try {
       const selected = await Dialog.actionSheet({ title, actions: pipValueOptions.map(option => ({ label: option.label })) })
       if (selected != null) setting.setValue(pipValueOptions[selected].key)
-    } finally { pipSelectionDialogOpen = false }
+    } finally { pipSelectionDialogOpen = false; if (pipPresented.value) publishLatestPip(); powerXRestartBackgroundRefresh?.() }
   }
   const choosePipCurve = async () => {
     pipSelectionDialogOpen = true
     try {
       const selected = await Dialog.actionSheet({ title: "位置 5（曲线）", actions: metricKeys.map(key => ({ label: `${metricNames[key]}曲线` })) })
       if (selected != null) pip5.setValue(metricKeys[selected])
-    } finally { pipSelectionDialogOpen = false }
+    } finally { pipSelectionDialogOpen = false; if (pipPresented.value) publishLatestPip(); powerXRestartBackgroundRefresh?.() }
   }
   const chooseRefreshInterval = async () => {
     pipSelectionDialogOpen = true
     try {
       const selected = await Dialog.actionSheet({ title: "刷新时间", actions: refreshIntervals.map(ms => ({ label: `${ms} ms` })) })
       if (selected != null) refreshInterval.setValue(refreshIntervals[selected])
-    } finally { pipSelectionDialogOpen = false }
+    } finally { pipSelectionDialogOpen = false; if (pipPresented.value) publishLatestPip() }
   }
   const choosePipStopDelay = async () => {
     pipSelectionDialogOpen = true
@@ -539,7 +590,7 @@ function DevicePage() {
         powerXPipStopDelayMs = delayMs
         pipStopDelayMs.setValue(delayMs)
       }
-    } finally { pipSelectionDialogOpen = false }
+    } finally { pipSelectionDialogOpen = false; if (pipPresented.value) publishLatestPip() }
   }
   const choosePipStyle = async () => {
     pipSelectionDialogOpen = true
@@ -547,12 +598,12 @@ function DevicePage() {
       const options: { key: PipStyle; label: string }[] = [{ key: "rectangle", label: "矩形" }, { key: "bar", label: "条形" }]
       const selected = await Dialog.actionSheet({ title: "PiP 样式", actions: options.map(option => ({ label: option.label })) })
       if (selected != null) pipStyle.setValue(options[selected].key)
-    } finally { pipSelectionDialogOpen = false }
+    } finally { pipSelectionDialogOpen = false; if (pipPresented.value) publishLatestPip() }
   }
   useEffect(() => {
     let dead = false, stopped = false, timer: ReturnType<typeof setTimeout> | undefined
     let pipUpdateTimer: ReturnType<typeof setTimeout> | undefined
-    let busy = false, firstRead = true, sampleCount = 0, lastPipText = ""
+    let busy = false, firstRead = true, sampleCount = 0
     const stop = () => {
       debugLog(`[Power-X] stop requested: dead=${dead}, stopped=${stopped}, busy=${busy}`)
       if (dead) return
@@ -571,39 +622,66 @@ function DevicePage() {
       dismiss()
       setTimeout(() => Script.exit(), 300)
     }
+    let latest = result.value, history = samples.value
+    let generation = 0, demand: Demand | undefined, currentDependencyKey = ""
     const restart = () => {
-      if (dead || !stopped) return
-      stopped = false
-      void refresh()
+      if (dead || closing.value) return
+      const minimized = Script.isMinimized()
+      const pause = minimized && !pipPresented.value && !firstRead
+      const nextDemand = minimized ? pipDemand([pip1.value, pip2.value, pip3.value, pip4.value], pip5.value) : undefined
+      const dependencyKey = minimized ? JSON.stringify([pause, nextDemand?.cpu, nextDemand?.network, [...(nextDemand?.history ?? [])].sort(), [...(nextDemand?.names ?? [])].sort(), nextDemand?.thermal, nextDemand?.liveBattery, nextDemand?.temperatureKinds]) : "foreground"
+      if (dependencyKey === currentDependencyKey) return
+      currentDependencyKey = dependencyKey
+      generation++
+      stopped = pause
+      demand = nextDemand
+      if (minimized && !nextDemand?.network) {
+        // System counters continue while minimized; drop the baseline so resume
+        // does not add traffic from a period that Power-X did not sample.
+        previousNetwork = null
+      }
+      if (timer) clearTimeout(timer)
+      if (pipUpdateTimer) clearTimeout(pipUpdateTimer)
+      if (stopped || (demand && !demand.cpu)) {
+        previousCPUTicks = null
+        lastValidCPUUsage = null
+      }
+      sampleCount = 0
+      if (!stopped && !busy) void refresh()
     }
     powerXStopBackgroundRefresh = stop
     powerXRestartBackgroundRefresh = restart
-    const schedulePipUpdate = (text: string) => {
-      if (!firstRead && text === lastPipText) return
-      lastPipText = text
+    const schedulePipUpdate = (errorText?: string) => {
       if (pipUpdateTimer) clearTimeout(pipUpdateTimer)
-      const shouldStart = firstRead
-      firstRead = false
       pipUpdateTimer = setTimeout(() => {
-        if (dead) return
-        if (!pipSelectionDialogOpen) pipText.setValue(text)
-        if (shouldStart) pipPresented.setValue(true)
+        pipUpdateTimer = undefined
+        if (dead || closing.value || (!firstRead && !pipPresented.value)) return
+        if (errorText && !pipSelectionDialogOpen) pipText.setValue(errorText)
+        else publishLatestPip(latest, history)
+        if (firstRead) { firstRead = false; pipPresented.setValue(true) }
       }, 30)
     }
     const refresh = async () => {
       if (dead || stopped || busy) return
       debugLog(`[Power-X] refresh start: sample=${sampleCount + 1}`)
       busy = true
+      const version = generation, plan = demand
       try {
         const readStartedAt = Date.now()
         const hasAccess = await ensureCActiveAccess()
+        if (dead || version !== generation) return
         sampleCount += 1
         const sampleLightweightMetrics = sampleCount === 1 || sampleCount % 2 === 0
-        const next: SensorReadResult = hasAccess
-          ? await Thread.runInBackground(() => readHIDSensors(sampleLightweightMetrics))
-          : { sensors: [], error: "未获 cRuntime / FFI 授权，未调用传感器 API。" }
+        const includeCPU = sampleLightweightMetrics && (!plan || plan.cpu)
+        const next: SensorReadResult = !hasAccess
+          ? { sensors: [], error: "未获 cRuntime / FFI 授权，未调用传感器 API。" }
+          : plan && !plan.hid && !includeCPU ? { sensors: [], snapshot: {} }
+          : await Thread.runInBackground(() => readHIDSensors(includeCPU, plan))
+        if (dead || version !== generation) return
         const cpuSampleTime = Date.now()
-        if (next.cpuUsage != null && Number.isFinite(next.cpuUsage)) {
+        if (plan && !plan.cpu) {
+          lastValidCPUUsage = null
+        } else if (next.cpuUsage != null && Number.isFinite(next.cpuUsage)) {
           lastValidCPUUsage = { value: next.cpuUsage, time: cpuSampleTime }
         } else if (lastValidCPUUsage && cpuSampleTime - lastValidCPUUsage.time <= 3000) {
           next.cpuUsage = lastValidCPUUsage.value
@@ -611,37 +689,46 @@ function DevicePage() {
           lastValidCPUUsage = null
           next.cpuUsage = undefined
         }
-        if (sampleLightweightMetrics || !networkStats) next.network = sampleNetwork()
-        else next.network = networkStats
+        if (hasAccess && (!plan || plan.network)) {
+          next.network = sampleLightweightMetrics || !networkStats ? sampleNetwork() : networkStats
+        }
         next.elapsedMs = Date.now() - readStartedAt
         if (!dead) {
           next.snapshot = next.snapshot ?? deriveSnapshot(next)
           const snapshot = next.snapshot
-          const point: Sample = { time: new Date(), values: {
-            chargePower: snapshot.chargePower,
-            batteryPower: snapshot.batteryPower,
-            batteryCurrent: snapshot.batteryCurrent?.value,
-            cpuMax: snapshot.cpuMax,
-            cpuUsage: next.cpuUsage,
-            networkRateTotal: (next.network?.uploadBps ?? 0) + (next.network?.downloadBps ?? 0)
-          } }
-          const nextSamples = samples.value.length < 60 ? [...samples.value, point] : [...samples.value.slice(1), point]
-          result.setValue(next)
-          samples.setValue(nextSamples)
-          if (pipPresented.value || firstRead) schedulePipUpdate(sensorSections(next, nextSamples, [pip1.value, pip2.value, pip3.value, pip4.value], [pip5.value]).pip)
+          const values: Sample["values"] = {}
+          for (const key of plan?.history ?? metricKeys) {
+            switch (key) {
+              case "batteryCurrent": values[key] = snapshot.batteryCurrent?.value; break
+              case "cpuUsage": values[key] = next.cpuUsage; break
+              case "networkRateTotal": values[key] = (next.network?.uploadBps ?? 0) + (next.network?.downloadBps ?? 0); break
+              default: values[key] = snapshot[key]
+            }
+          }
+          latest = next
+          history = history.slice(history.length >= 60 ? 1 : 0)
+          history.push({ time: new Date(), values })
+          if (!plan) {
+            result.setValue(next)
+            samples.setValue(history)
+          }
+          if (pipPresented.value || firstRead) schedulePipUpdate()
         }
       } catch (e) {
-        if (!dead) schedulePipUpdate(`读取失败\n${String(e)}`)
+        if (!dead && version === generation) schedulePipUpdate(`读取失败\n${String(e)}`)
       } finally {
         busy = false
-        if (!dead && !stopped) timer = setTimeout(refresh, refreshInterval.value)
+        if (!dead && !stopped) timer = setTimeout(refresh, version === generation ? refreshInterval.value : 0)
         else debugLog(`[Power-X] refresh loop stopped: dead=${dead}, stopped=${stopped}`)
       }
     }
-    debugLog("[Power-X] refresh effect started")
-    void refresh()
+    const removeMinimize = Script.onMinimize(restart)
+    const removeResume = Script.onResume(() => restart())
+    restart()
     return () => {
       dead = true
+      removeMinimize()
+      removeResume()
       cancelPendingPipExit()
       if (powerXStopBackgroundRefresh === stop) powerXStopBackgroundRefresh = undefined
       if (powerXRestartBackgroundRefresh === restart) powerXRestartBackgroundRefresh = undefined
@@ -673,11 +760,11 @@ function DevicePage() {
       </ToolbarItem>
       <ToolbarSpacer placement="bottomBar" sizing="fixed" />
       <ToolbarItem placement="bottomBar">
-        <Button action={() => { if (!pipPresented.value) { cancelPendingPipExit(); powerXRestartBackgroundRefresh?.() } pipPresented.setValue(!pipPresented.value) }}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button>
+        <Button action={() => { if (!pipPresented.value) { cancelPendingPipExit(); publishLatestPip(); powerXRestartBackgroundRefresh?.() } pipPresented.setValue(!pipPresented.value) }}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button>
       </ToolbarItem>
       <ToolbarSpacer placement="bottomBar" sizing="flexible" />
     </Toolbar>
-  } pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} pipStyle={pipStyle} onPipStop={() => { debugLog(`[Power-X] onPipStop: closing=${closing.value}`); if (!closing.value) { pipPresented.setValue(false); schedulePendingPipExit(() => powerXStopBackgroundRefresh?.(), powerXPipStopDelayMs) } }} /> }}>
+  } pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} pipStyle={pipStyle} onPipStop={() => { debugLog(`[Power-X] onPipStop: closing=${closing.value}`); if (!closing.value) { pipPresented.setValue(false); powerXRestartBackgroundRefresh?.(); schedulePendingPipExit(() => powerXStopBackgroundRefresh?.(), powerXPipStopDelayMs) } }} /> }}>
     <LiveDashboard result={result} samples={samples} selectedMetric={selectedMetric} />
     {pipSettingsSection}
   </List></NavigationStack>

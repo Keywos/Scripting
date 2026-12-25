@@ -1,6 +1,6 @@
 import { Script } from "scripting"
 import { defineFunction, defineHandle, owned, borrowed, pointer } from "FFI"
-import { Navigation, NavigationStack, List, Section, Button, Text, HStack, VStack, Picker, Chart, LineChart, AreaChart, useObservable, useEffect } from "scripting"
+import { Navigation, NavigationStack, List, Section, Button, Text, Toolbar, ToolbarItem, ToolbarSpacer, HStack, VStack, Picker, Chart, LineChart, AreaChart, useObservable, useEffect } from "scripting"
 
 // IOHID symbols are not part of the editor's built-in prototype catalog;
 // the declarations below are based on the upstream MiniWatts C typedefs.
@@ -661,7 +661,23 @@ function DevicePage() {
      <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => debug.setValue(!debug.value)}><Text font={14}>Debug 日志</Text><Text font={14} foregroundStyle="#8C8C8C">{debug.value ? "开" : "关"}</Text></HStack>
      <HStack spacing={8} frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect" onTapGesture={() => { void choosePipStopDelay() }}><Text font={14}>PiP 关闭后退出后台</Text><Text font={14} foregroundStyle="#8C8C8C">{pipStopDelayOptions.find(option => option.ms === pipStopDelayMs.value)?.label ?? "10 秒"}</Text></HStack>
   </Section>
-  return <NavigationStack><List scrollDisabled={false} navigationTitle="设备状态" navigationBarTitleDisplayMode="inline" safeAreaInset={{ bottom: { spacing: 0, content: <HStack spacing={8} padding={{ horizontal: 12, vertical: 12 }}><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { closing.setValue(true); pipPresented.setValue(false); setTimeout(() => dismiss(), 40) }}><Text font={16} bold>关闭</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { void Script.minimize() }}><Text font={16} bold>最小化</Text></Button><Button controlSize="large" buttonStyle="glass" frame={{ maxWidth: "infinity", height: 60 }} action={() => { if (!pipPresented.value) { cancelPendingPipExit(); powerXRestartBackgroundRefresh?.() } pipPresented.setValue(!pipPresented.value) }}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button></HStack> } }} pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} pipStyle={pipStyle} onPipStop={() => { debugLog(`[Power-X] onPipStop: closing=${closing.value}`); if (!closing.value) { pipPresented.setValue(false); schedulePendingPipExit(() => powerXStopBackgroundRefresh?.(), powerXPipStopDelayMs) } }} /> }}>
+  return <NavigationStack><List scrollDisabled={false} navigationTitle="设备状态" navigationBarTitleDisplayMode="inline" toolbar={
+    <Toolbar>
+      <ToolbarSpacer placement="bottomBar" sizing="flexible" />
+      <ToolbarItem placement="bottomBar">
+        <Button action={() => { closing.setValue(true); pipPresented.setValue(false); setTimeout(() => dismiss(), 40) }}><Text font={16} bold>关闭</Text></Button>
+      </ToolbarItem>
+      <ToolbarSpacer placement="bottomBar" sizing="fixed" />
+      <ToolbarItem placement="bottomBar">
+        <Button action={() => { void Script.minimize() }}><Text font={16} bold>最小化</Text></Button>
+      </ToolbarItem>
+      <ToolbarSpacer placement="bottomBar" sizing="fixed" />
+      <ToolbarItem placement="bottomBar">
+        <Button action={() => { if (!pipPresented.value) { cancelPendingPipExit(); powerXRestartBackgroundRefresh?.() } pipPresented.setValue(!pipPresented.value) }}><Text font={16} bold>{pipPresented.value ? "停止 PiP" : "启动 PiP"}</Text></Button>
+      </ToolbarItem>
+      <ToolbarSpacer placement="bottomBar" sizing="flexible" />
+    </Toolbar>
+  } pip={{ isPresented: pipPresented, maximumUpdatesPerSecond: 2, content: <BatteryPip value={pipText} pip1={pip1} pip2={pip2} pip3={pip3} pip4={pip4} pip5={pip5} pipStyle={pipStyle} onPipStop={() => { debugLog(`[Power-X] onPipStop: closing=${closing.value}`); if (!closing.value) { pipPresented.setValue(false); schedulePendingPipExit(() => powerXStopBackgroundRefresh?.(), powerXPipStopDelayMs) } }} /> }}>
     <LiveDashboard result={result} samples={samples} selectedMetric={selectedMetric} />
     {pipSettingsSection}
   </List></NavigationStack>

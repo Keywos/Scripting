@@ -28,8 +28,8 @@ export async function fetchLatestWristTemperature(): Promise<string | undefined>
     const value = list[0].quantityValue(HealthUnit.degreeCelsius())
     if (!Number.isFinite(value)) return undefined
     return `  ${Math.round(value * 10) / 10}℃`
-  } catch (err) {
-    console.warn("读取手腕温度失败:", err)
+  } catch {
+    // HealthKit may deny access; wrist temperature is optional for the widget.
     return undefined
   }
 }

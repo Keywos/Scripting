@@ -31,12 +31,28 @@ const statusTextMap: Record<StressLevel, string> = {
   [StressLevel.Overload]: i18n.stress.overload,
 };
 
+function withTimeout<T>(promise: Promise<T>, fallback: T, timeoutMs = 6000): Promise<T> {
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>(resolve => setTimeout(() => resolve(fallback), timeoutMs)),
+  ])
+}
+
 async function main() {
   if (!Script.hasFullAccess) {
     console.error(i18n.noPermission);
   }
 
-  const { hrv, hr, day_light, wrist_temp } = await fetchLatestAndBaselines();
+  const emptyHealthData = {
+    hrv: { latest: null, baseline7d: null, hrvlist: null },
+    hr: { latest: null, baseline7d: null, base24h: null },
+    day_light: undefined,
+    wrist_temp: undefined,
+  }
+  const { hrv, hr, day_light, wrist_temp } = await withTimeout(
+    fetchLatestAndBaselines(),
+    emptyHealthData,
+  );
   const hrvValue = hrv.latest;
   const heartRate = hr.latest;
   const hrvBaseline = hrv.baseline7d;
@@ -51,7 +67,10 @@ async function main() {
   let steps: number | null = null;
 
   if (widgetFamily === "systemSmall" || widgetFamily === "systemMedium") {
-    const activityData = await fetchTodayActivity();
+    const activityData = await withTimeout(
+      fetchTodayActivity(),
+      { steps: null, activeEnergy: null, standHours: null },
+    );
     steps = activityData.steps;
   }
 
